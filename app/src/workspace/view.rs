@@ -8877,6 +8877,43 @@ impl Workspace {
         );
     }
 
+    /// With "Group files into single editor pane" on, a Markdown file opened next to an editor pane
+    /// joins that pane's tab strip (as source, with its Raw/Rendered toggle) instead of splitting
+    /// off a viewer pane. A file already open in a viewer pane is focused there instead. Returns
+    /// whether the file was opened.
+    #[cfg(feature = "local_fs")]
+    fn open_markdown_in_editor_tabs(
+        &mut self,
+        path: &LocalOrRemotePath,
+        layout: EditorLayout,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let grouping_on = FeatureFlag::TabbedEditorView.is_enabled()
+            && *EditorSettings::as_ref(ctx)
+                .prefer_tabbed_editor_view
+                .value();
+        if !grouping_on || layout != EditorLayout::SplitPane {
+            return false;
+        }
+        let pane_group = self.active_tab_pane_group().as_ref(ctx);
+        let open_in_viewer = pane_group.file_notebook_panes(ctx).any(|(pane_id, view)| {
+            !pane_group.is_pane_hidden_for_close(pane_id) && view.as_ref(ctx).path() == Some(path)
+        });
+        let editor = pane_group
+            .code_panes(ctx)
+            .find(|(pane_id, _)| !pane_group.is_pane_hidden_for_close(*pane_id));
+        let (false, Some((pane_id, code_view))) = (open_in_viewer, editor) else {
+            return false;
+        };
+        code_view.update(ctx, |code_view, ctx| {
+            code_view.open_or_focus_existing(Some(path.clone()), None, ctx);
+        });
+        self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
+            pane_group.focus_pane(pane_id, true, ctx);
+        });
+        true
+    }
+
     /// Open a file from the given session as a notebook pane.
     #[cfg(feature = "local_fs")]
     fn open_file_notebook(
@@ -8887,6 +8924,9 @@ impl Workspace {
         code_source: Option<CodeSource>,
         ctx: &mut ViewContext<Self>,
     ) {
+        if self.open_markdown_in_editor_tabs(&path, layout, ctx) {
+            return;
+        }
         let existing_file_pane = {
             let pane_group = self.active_tab_pane_group();
             pane_group
