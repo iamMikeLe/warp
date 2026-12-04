@@ -21579,10 +21579,11 @@ impl Workspace {
             .notifications()
             .filtered_count(NotificationFilter::Unread);
         let mailbox_element = if unread_count > 0 {
+            // Red, so an agent that finished or needs you while you were away stands out.
             let indicator = Container::new(
                 ConstrainedBox::new(
                     Rect::new()
-                        .with_background(appearance.theme().accent())
+                        .with_background(appearance.theme().ui_error_color())
                         .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
                         .finish(),
                 )

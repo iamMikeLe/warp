@@ -129,10 +129,12 @@ impl AgentNotificationsModel {
         }
 
         match event {
+            // The session's notifications stay in the mailbox as its history; with the session
+            // gone there's nothing left to act on, so they're read.
             CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id, ..
             } => {
-                self.remove_notification_by_source(
+                self.mark_notifications_read_by_source(
                     NotificationOrigin::CLISession(*terminal_view_id),
                     ctx,
                 );
@@ -147,9 +149,10 @@ impl AgentNotificationsModel {
                 session_context,
                 ..
             } => match status {
-                // When the agent resumes its work we can assume that the previous notification is stale.
+                // When the agent resumes its work the previous notification has been dealt with:
+                // keep it as history, read.
                 CLIAgentSessionStatus::InProgress => {
-                    self.remove_notification_by_source(
+                    self.mark_notifications_read_by_source(
                         NotificationOrigin::CLISession(*terminal_view_id),
                         ctx,
                     );
@@ -451,6 +454,16 @@ impl AgentNotificationsModel {
     }
 
     /// Removes the existing notification for the given source (if any) and emits an update event.
+    fn mark_notifications_read_by_source(
+        &mut self,
+        origin: NotificationOrigin,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if self.notifications.mark_origin_read(origin) {
+            ctx.emit(AgentManagementEvent::NotificationUpdated);
+        }
+    }
+
     fn remove_notification_by_source(
         &mut self,
         origin: NotificationOrigin,
