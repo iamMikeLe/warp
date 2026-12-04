@@ -5178,8 +5178,30 @@ impl PaneGroup {
         let file_pane = FilePane::new(None, None, source, ctx);
         file_pane.file_view(ctx).update(ctx, |view, ctx| {
             view.set_pending_scroll_fraction(scroll_fraction);
-            view.open(path, session, ctx);
+            view.open(path.clone(), session, ctx);
         });
+
+        // An editor pane holding other files keeps them: only the Markdown file's tab leaves, and
+        // its rendered view opens beside the editor.
+        if let Some(code_view) = self.code_view_from_pane_id(code_pane_id, ctx)
+            && code_view.as_ref(ctx).tab_count() > 1
+        {
+            let tab_index = code_view.as_ref(ctx).tab_index_for_location(&path);
+            if let Some(index) = tab_index {
+                code_view.update(ctx, |code_view, ctx| {
+                    code_view.handle_action(&CodeViewAction::RemoveTabAtIndex { index }, ctx);
+                });
+            }
+            self.add_pane_sibling(
+                code_pane_id,
+                Direction::Right,
+                Box::new(file_pane) as Box<dyn AnyPaneContent>,
+                true,
+                ctx,
+            );
+            return;
+        }
+
         let success = self.replace_pane(code_pane_id, file_pane, false, ctx);
 
         if !success {
