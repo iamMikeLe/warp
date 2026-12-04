@@ -1247,6 +1247,39 @@ impl LocalRepoMetadataModel {
         dir_path: &StandardizedPath,
         ctx: &mut ModelContext<Self>,
     ) -> Result<BoxFuture<'static, Result<(), RepoMetadataError>>, RepoMetadataError> {
+        self.read_directory(repo_root, dir_path, DirectoryRead::Load, ctx)
+    }
+
+    /// Re-reads a directory that's already in the tree, e.g. on a user's explicit refresh:
+    /// entries created or deleted behind the watcher's back show up, while its loaded
+    /// subdirectories keep their contents (see [`FileTreeEntry::refresh_directory_listing`]).
+    /// A directory that isn't loaded yet is simply loaded. Emits `FileTreeEntryUpdated`.
+    #[cfg(feature = "local_fs")]
+    pub fn refresh_directory(
+        &mut self,
+        repo_root: &StandardizedPath,
+        dir_path: &StandardizedPath,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<(), RepoMetadataError> {
+        match self.read_directory(repo_root, dir_path, DirectoryRead::Refresh, ctx) {
+            Ok(completion) => {
+                std::mem::drop(completion);
+                Ok(())
+            }
+            Err(RepoMetadataError::RepositoryIndexingPending) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads one level of `dir_path` in the background and applies it to the tree per `read`.
+    #[cfg(feature = "local_fs")]
+    fn read_directory(
+        &mut self,
+        repo_root: &StandardizedPath,
+        dir_path: &StandardizedPath,
+        read: DirectoryRead,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<BoxFuture<'static, Result<(), RepoMetadataError>>, RepoMetadataError> {
         let task_key = BuildTaskKey::new(repo_root.clone(), dir_path.clone());
         if let Some(completion_rx) = self.subscribe_to_build_task(&task_key) {
             return Ok(Self::wait_for_build_task(completion_rx));
@@ -1320,9 +1353,19 @@ impl LocalRepoMetadataModel {
                                         "Directory load target changed while loading: {dir_path}"
                                     )))
                                 } else {
-                                    state
-                                        .entry
-                                        .insert_entry_at_path(Arc::new(dir_path.clone()), entry);
+                                    // A refresh of a loaded directory merges, keeping what's
+                                    // loaded below it; a first load inserts the listing.
+                                    let merge = read == DirectoryRead::Refresh
+                                        && target_unloaded_directory_path.is_none()
+                                        && dir_was_present;
+                                    if merge {
+                                        state.entry.refresh_directory_listing(entry);
+                                    } else {
+                                        state.entry.insert_entry_at_path(
+                                            Arc::new(dir_path.clone()),
+                                            entry,
+                                        );
+                                    }
 
                                     // Start watching the directory we just expanded so its direct
                                     // children stay fresh. For a non-recursive root this covers
@@ -2210,6 +2253,16 @@ impl LocalRepoMetadataModel {
     ) {
         self.standing_results.insert(repo_path, standing_results);
     }
+}
+
+/// How [`LocalRepoMetadataModel::read_directory`] applies the listing it reads.
+#[cfg(feature = "local_fs")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectoryRead {
+    /// Insert it, loading the directory (its subdirectories come in unloaded).
+    Load,
+    /// Merge it into a loaded directory, keeping the contents of its loaded subdirectories.
+    Refresh,
 }
 
 #[cfg(test)]
