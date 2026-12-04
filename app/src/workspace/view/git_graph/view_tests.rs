@@ -192,6 +192,59 @@ fn detail_elements_lay_out() {
     });
 }
 
+/// Two fetches in one repository race for the ref locks. That isn't an
+/// unreachable remote, so the banner must not say so.
+#[test]
+fn fetch_error_message_names_a_concurrent_fetch() {
+    // Real stderr from two overlapping `git fetch --prune` runs.
+    let raw = "Git command failed: error: cannot lock ref 'refs/remotes/origin/b1': is at \
+               a770e12 but expected e99830a\nerror: cannot lock ref 'refs/remotes/origin/b10': \
+               is at a770e12 but expected e99830a\n, ";
+    let message = fetch_error_message(raw);
+    assert!(
+        message.starts_with("Another git fetch was running"),
+        "{message}"
+    );
+}
+
+#[test]
+fn fetch_error_message_reports_an_unreachable_remote() {
+    for raw in [
+        "git fetch timed out after 10s",
+        "Git command failed: fatal: unable to access 'https://example.com/r.git/': Could not \
+         resolve host: example.com\n, ",
+        "Git command failed: ssh: connect to host example.com port 22: Connection refused\n\
+         fatal: Could not read from remote repository.\n, ",
+    ] {
+        assert_eq!(
+            fetch_error_message(raw),
+            "Couldn't reach remote — showing local graph.",
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn fetch_error_message_shows_other_git_errors() {
+    let raw = "Git command failed: remote: Repository not found.\nfatal: repository \
+               'https://example.com/r.git/' not found\n, ";
+    assert_eq!(
+        fetch_error_message(raw),
+        "Fetch failed: remote: Repository not found. — showing local graph."
+    );
+}
+
+/// The Pull / Push / Stash / Pop buttons stay while a reload runs over a graph
+/// already on screen, instead of disappearing until it lands.
+#[test]
+fn header_ops_stay_visible_while_reloading_a_shown_graph() {
+    assert!(header_ops_visible(&LoadState::Loaded, true));
+    assert!(header_ops_visible(&LoadState::Loading, true));
+    assert!(!header_ops_visible(&LoadState::Loading, false));
+    assert!(!header_ops_visible(&LoadState::NoRepo, false));
+    assert!(!header_ops_visible(&LoadState::Error("boom".into()), false));
+}
+
 #[test]
 fn relative_time_covers_every_range() {
     assert_eq!(relative_time(5), "just now");
