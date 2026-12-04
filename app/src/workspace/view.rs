@@ -698,6 +698,8 @@ pub(crate) const NEW_WINDOW_BINDING_NAME: &str = "workspace:new_window";
 pub(crate) const NEW_AGENT_TAB_BINDING_NAME: &str = "workspace:new_agent_tab";
 pub(crate) const NEW_AMBIENT_AGENT_TAB_BINDING_NAME: &str = "workspace:new_ambient_agent_tab";
 pub(crate) const TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME: &str = "workspace:toggle_tab_configs_menu";
+pub(crate) const OPEN_TERMINAL_IN_CURRENT_TAB_BINDING_NAME: &str =
+    "workspace:open_terminal_in_current_tab";
 
 // Editable left panel toolbelt keybindings.
 pub(crate) const LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME: &str =
@@ -6722,6 +6724,14 @@ impl Workspace {
         }
     }
 
+    /// Opens a terminal at the right edge of the current tab: the toolbox's "Open a terminal in
+    /// this tab" button and its shortcut.
+    fn open_terminal_in_current_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
+            pane_group.open_terminal_at_right_edge(ctx);
+        });
+    }
+
     fn handle_left_panel_event(&mut self, event: &LeftPanelEvent, ctx: &mut ViewContext<Self>) {
         match event {
             LeftPanelEvent::FileTree(pane_group_event) => {
@@ -6794,11 +6804,7 @@ impl Workspace {
                     ctx,
                 );
             }
-            LeftPanelEvent::OpenTerminalInTab => {
-                self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
-                    pane_group.open_terminal_at_right_edge(ctx);
-                });
-            }
+            LeftPanelEvent::OpenTerminalInTab => self.open_terminal_in_current_tab(ctx),
             LeftPanelEvent::SignInRequested => {
                 self.open_require_login_modal(AuthViewVariant::RequireLoginCloseable, ctx);
                 self.require_login_modal.update(ctx, |modal, ctx| {
@@ -24349,6 +24355,7 @@ impl TypedActionView for Workspace {
                     self.unpin_tab_group(group_id, ctx);
                 }
             }
+            OpenTerminalInCurrentTab => self.open_terminal_in_current_tab(ctx),
             AddDefaultTab => {
                 let effective_mode = AISettings::as_ref(ctx).default_session_mode(ctx);
                 match effective_mode {
