@@ -11,8 +11,17 @@
 //! directory and status. A session counts toward the worktree with the longest path containing
 //! its working directory (so an agent in `.claude/worktrees/x` isn't also counted for the main
 //! worktree that contains that folder).
+//!
+//! Subagents: a subagent runs inside its parent's Claude Code process, so it has no session file
+//! of its own. Each one writes a transcript to
+//! `~/.claude/projects/<project>/<session id>/subagents/agent-<id>.jsonl` (its entries carry the
+//! subagent's working directory) next to `agent-<id>.meta.json` (its description, the worktree it
+//! was spawned in, and `finished` once done). A subagent of a live session counts as working in
+//! its own directory while it hasn't finished and its transcript changed in the last
+//! [`SUBAGENT_ACTIVE_WINDOW`].
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -164,13 +173,18 @@ impl AgentStatus {
     }
 }
 
-/// A live Claude Code session.
+/// A live Claude Code session, or a running subagent of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentSession {
+    /// The Claude Code process (for a subagent, its parent's).
     pub pid: u32,
     pub name: String,
     pub cwd: PathBuf,
     pub status: AgentStatus,
+    /// The session id, which names the folder its subagents' transcripts are in.
+    pub session_id: Option<String>,
+    /// Whether this is a subagent running inside session `pid`.
+    pub is_subagent: bool,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +196,8 @@ struct SessionFile {
     name: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 /// Parses one `~/.claude/sessions/<pid>.json`. Only the fields the view shows are read.
@@ -192,7 +208,82 @@ pub(crate) fn parse_session(json: &str) -> Option<AgentSession> {
         name: file.name.unwrap_or_default(),
         cwd: file.cwd,
         status: AgentStatus::parse(file.status.as_deref().unwrap_or("idle")),
+        session_id: file.session_id,
+        is_subagent: false,
     })
+}
+
+/// How recently a subagent's transcript must have changed for it to count as running. It covers
+/// a long tool call (a build, a test run) during which nothing is written; a subagent whose
+/// session crashed before marking it finished stops counting after this.
+pub(crate) const SUBAGENT_ACTIVE_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentMeta {
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    agent_type: Option<String>,
+    #[serde(default)]
+    worktree_path: Option<PathBuf>,
+    #[serde(default)]
+    finished: bool,
+}
+
+/// A running subagent of `parent`, from its `agent-<id>.meta.json` and the end of its
+/// `agent-<id>.jsonl` transcript. `None` once it has finished or when the metadata can't be read.
+///
+/// Its directory is the worktree it was spawned in, else the last working directory its
+/// transcript records (it may have moved into a worktree it created), else the parent's.
+pub(crate) fn parse_subagent(
+    meta_json: &str,
+    transcript_tail: &str,
+    parent: &AgentSession,
+) -> Option<AgentSession> {
+    let meta: SubagentMeta = serde_json::from_str(meta_json).ok()?;
+    if meta.finished {
+        return None;
+    }
+    let cwd = meta
+        .worktree_path
+        .or_else(|| last_transcript_cwd(transcript_tail))
+        .unwrap_or_else(|| parent.cwd.clone());
+    let name = meta
+        .description
+        .or(meta.agent_type)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "subagent".to_string());
+    Some(AgentSession {
+        pid: parent.pid,
+        name,
+        cwd,
+        status: AgentStatus::Working,
+        session_id: parent.session_id.clone(),
+        is_subagent: true,
+    })
+}
+
+/// The `cwd` of the last transcript entry that has one. `tail` may start mid-line.
+fn last_transcript_cwd(tail: &str) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+    }
+    tail.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+        .find_map(|entry| entry.cwd)
+}
+
+/// The folder name Claude Code keeps a project's transcripts under: its path with every
+/// character other than an ASCII letter or digit replaced by `-`.
+pub(crate) fn project_dir_name(cwd: &Path) -> String {
+    cwd.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// The most urgent status among `agents` (waiting > working > other > idle).
@@ -297,7 +388,95 @@ pub(crate) fn load_agent_sessions() -> Vec<AgentSession> {
         .filter_map(|path| std::fs::read_to_string(path).ok())
         .filter_map(|json| parse_session(&json))
         .filter(|session| process_alive(session.pid))
+        .flat_map(|session| {
+            let subagents = load_subagents(&session);
+            std::iter::once(session).chain(subagents)
+        })
         .collect()
+}
+
+/// The running subagents of a live session (see the module docs).
+#[cfg(not(target_family = "wasm"))]
+fn load_subagents(session: &AgentSession) -> Vec<AgentSession> {
+    match dirs::home_dir() {
+        Some(home) => load_subagents_from(&home.join(".claude").join("projects"), session),
+        None => Vec::new(),
+    }
+}
+
+/// [`load_subagents`] with Claude Code's `projects` folder given.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn load_subagents_from(projects: &Path, session: &AgentSession) -> Vec<AgentSession> {
+    let Some(session_id) = session.session_id.as_deref() else {
+        return Vec::new();
+    };
+    // The project folder is named after the directory the session started in, which is
+    // normally its current one. If it moved, find the folder holding the session.
+    let expected = projects
+        .join(project_dir_name(&session.cwd))
+        .join(session_id)
+        .join("subagents");
+    let dir = if expected.is_dir() {
+        expected
+    } else {
+        let Some(found) = std::fs::read_dir(projects).ok().and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join(session_id).join("subagents"))
+                .find(|dir| dir.is_dir())
+        }) else {
+            return Vec::new();
+        };
+        found
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut subagents: Vec<AgentSession> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .filter(|transcript| changed_within(transcript, SUBAGENT_ACTIVE_WINDOW))
+        .filter_map(|transcript| {
+            let meta = std::fs::read_to_string(transcript.with_extension("meta.json")).ok()?;
+            parse_subagent(&meta, &read_tail(&transcript), session)
+        })
+        .collect();
+    subagents.sort_by(|a, b| a.name.cmp(&b.name));
+    subagents
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn changed_within(path: &Path, window: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age <= window)
+}
+
+/// The last 64 KiB of a transcript: enough for its latest entries without reading a long one
+/// whole every poll.
+#[cfg(not(target_family = "wasm"))]
+fn read_tail(path: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if file
+        .seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .is_err()
+    {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Session files of crashed sessions can linger, so only running processes count.
