@@ -381,3 +381,96 @@ fn sync_tooltips_describe_the_upstream() {
         "Pull (detached HEAD)"
     );
 }
+
+/// A narrow panel: the right-hand buttons must stay inside it, with the left
+/// controls shrinking into the space that's left (they used to keep their full
+/// width and push the buttons over the neighbouring pane).
+#[test]
+fn header_row_keeps_right_controls_inside_a_narrow_panel() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use warpui::platform::WindowStyle;
+    use warpui::{
+        App, AppContext, Entity, Presenter, TypedActionView, View, ViewContext, WindowInvalidation,
+    };
+
+    const PANEL_WIDTH: f32 = 300.;
+    const RIGHT_WIDTH: f32 = 150.;
+
+    struct Host;
+    impl Entity for Host {
+        type Event = ();
+    }
+    impl View for Host {
+        fn ui_name() -> &'static str {
+            "GitGraphHeaderTestHost"
+        }
+        fn render(&self, _: &AppContext) -> Box<dyn Element> {
+            let fixed = |id: &str, width: f32| {
+                SavePosition::new(
+                    ConstrainedBox::new(Empty::new().finish())
+                        .with_width(width)
+                        .with_height(20.)
+                        .finish(),
+                    id,
+                )
+                .finish()
+            };
+            // Saved positions are recorded inside a `Stack`.
+            Stack::new()
+                .with_child(
+                    Align::new(
+                        ConstrainedBox::new(header_row(
+                            fixed("left", 400.),
+                            fixed("right", RIGHT_WIDTH),
+                        ))
+                        .with_width(PANEL_WIDTH)
+                        .finish(),
+                    )
+                    .top_left()
+                    .finish(),
+                )
+                .finish()
+        }
+    }
+    impl TypedActionView for Host {
+        type Action = ();
+        fn handle_action(&mut self, _: &(), _: &mut ViewContext<Self>) {}
+    }
+
+    App::test((), |mut app| async move {
+        let (window_id, _host) = app.add_window(WindowStyle::NotStealFocus, |_| Host);
+        let root_view_id = app.root_view_id(window_id).expect("window has a root view");
+        let presenter = Rc::new(RefCell::new(Presenter::new(window_id)));
+        app.update({
+            let presenter = presenter.clone();
+            move |ctx| {
+                let invalidation = WindowInvalidation {
+                    updated: [root_view_id].into_iter().collect(),
+                    ..Default::default()
+                };
+                presenter.borrow_mut().invalidate(invalidation, ctx);
+                presenter
+                    .borrow_mut()
+                    .build_scene(vec2f(800., 200.), 1., None, ctx);
+            }
+        });
+        let position = |id: &str| {
+            app.read(|ctx| ctx.element_position_by_id_at_last_frame(window_id, id))
+                .unwrap_or_else(|| panic!("{id} group was laid out"))
+        };
+        let (left, right) = (position("left"), position("right"));
+
+        assert_eq!(right.width(), RIGHT_WIDTH, "the buttons keep their size");
+        assert!(
+            right.max_x() <= PANEL_WIDTH + 0.5,
+            "buttons end at {} past the {PANEL_WIDTH}px panel",
+            right.max_x()
+        );
+        assert!(
+            left.max_x() <= right.min_x() + 0.5,
+            "left controls ({left:?}) overlap the buttons ({right:?})"
+        );
+    });
+}
