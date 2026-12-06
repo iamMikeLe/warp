@@ -2383,15 +2383,24 @@ impl GitGraphView {
         // Left control group: show the repository dropdown when there are repos
         // (disabled and just showing the current repo name for a single repo),
         // and the branch filter when there are branches.
+        //
+        // The branch filter gets the larger shrink share: its label is the one
+        // that grows with a long branch name.
         let mut left = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
         if !self.repositories.is_empty() {
-            left = left.with_child(ChildView::new(&self.repo_dropdown).finish());
+            left = left.with_child(
+                Shrinkable::new(1.0, ChildView::new(&self.repo_dropdown).finish()).finish(),
+            );
         }
         if !self.branches.is_empty() {
             left = left.with_child(
-                Container::new(self.render_branch_filter(appearance))
-                    .with_padding_left(6.)
-                    .finish(),
+                Shrinkable::new(
+                    2.0,
+                    Container::new(self.render_branch_filter(appearance))
+                        .with_padding_left(6.)
+                        .finish(),
+                )
+                .finish(),
             );
         }
 
@@ -2477,18 +2486,10 @@ impl GitGraphView {
         }
         right = right.with_child(refresh);
 
-        Container::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(left.finish())
-                .with_child(right.finish())
-                .finish(),
-        )
-        .with_horizontal_padding(12.)
-        .with_vertical_padding(6.)
-        .finish()
+        Container::new(header_row(left.finish(), right.finish()))
+            .with_horizontal_padding(12.)
+            .with_vertical_padding(6.)
+            .finish()
     }
 
     /// Branch filter control: a button plus, when expanded, an overlay anchored
@@ -2535,18 +2536,23 @@ impl GitGraphView {
                     // Cap the max width + ellipsis so a long summary (a long
                     // branch name, or a comma-joined multi-selection) is
                     // truncated rather than stretching the button (and the
-                    // refresh button to its right) out.
-                    ConstrainedBox::new(
-                        Text::new_inline(
-                            label,
-                            appearance.ui_font_family(),
-                            appearance.ui_font_size(),
+                    // refresh button to its right) out. Shrinkable so that a
+                    // narrow panel truncates it further, keeping the chevron.
+                    Shrinkable::new(
+                        1.0,
+                        ConstrainedBox::new(
+                            Text::new_inline(
+                                label,
+                                appearance.ui_font_family(),
+                                appearance.ui_font_size(),
+                            )
+                            .with_color(theme.foreground().into())
+                            .with_clip(ClipConfig::ellipsis())
+                            .finish(),
                         )
-                        .with_color(theme.foreground().into())
-                        .with_clip(ClipConfig::ellipsis())
+                        .with_max_width(200.)
                         .finish(),
                     )
-                    .with_max_width(200.)
                     .finish(),
                 )
                 .with_child(Container::new(chevron).with_padding_left(4.).finish())
@@ -3783,6 +3789,20 @@ fn dialog_message(text: String, appearance: &Appearance) -> Box<dyn Element> {
     let theme = appearance.theme();
     Text::new(text, appearance.ui_font_family(), appearance.ui_font_size())
         .with_color(theme.sub_text_color(theme.background()).into())
+        .finish()
+}
+
+/// Lays out the header's two control groups: `left` at the start, `right` at
+/// the end. `left` shrinks to the space `right` leaves, so in a narrow panel
+/// its labels truncate and the buttons on the right stay inside the panel
+/// instead of being drawn over the neighbouring pane.
+fn header_row(left: Box<dyn Element>, right: Box<dyn Element>) -> Box<dyn Element> {
+    Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(Shrinkable::new(1.0, left).finish())
+        .with_child(right)
         .finish()
 }
 
