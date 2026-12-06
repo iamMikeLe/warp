@@ -1219,3 +1219,110 @@ fn absorbed_descendant_is_unregistered_from_lazy_loaded_paths() {
         });
     });
 }
+
+/// The refresh button re-reads the root and the expanded folders: files created or deleted
+/// without the watcher noticing show up or go away, and loaded folders keep their contents.
+#[test]
+fn refresh_rereads_expanded_folders_and_keeps_loaded_contents() {
+    VirtualFS::test("file_tree_refresh", |dirs, mut vfs| {
+        vfs.mkdir("repo/src/nested").with_files(vec![
+            Stub::FileWithContent("repo/src/nested/main.rs", "fn main() {}\n"),
+            Stub::FileWithContent("repo/src/old.rs", "\n"),
+        ]);
+        let repo_root = dirs.tests().join("repo");
+        let src_dir = repo_root.join("src");
+        let nested_main = repo_root.join("src/nested/main.rs");
+        let old_file = repo_root.join("src/old.rs");
+        let added_file = repo_root.join("src/added.rs");
+        let added_root_file = repo_root.join("README.md");
+        let canonical_repo_root =
+            warp_util::standardized_path::StandardizedPath::from_local_canonicalized(&repo_root)
+                .unwrap();
+
+        App::test((), |mut app| async move {
+            let (detected_repositories, repository_metadata_model) = initialize_app(&mut app);
+            let (_, file_tree_view) = app.add_window(WindowStyle::NotStealFocus, FileTreeView::new);
+
+            // The tree as the model last saw it: src and src/nested loaded.
+            let file =
+                |path: &std::path::Path| Entry::File(FileMetadata::new(path.to_path_buf(), false));
+            let dir = |path: &std::path::Path, children: Vec<Entry>| {
+                Entry::Directory(DirectoryEntry {
+                    path: std_path(path),
+                    children,
+                    ignored: false,
+                    loaded: true,
+                })
+            };
+            let state = FileTreeState::new(
+                dir(
+                    &repo_root,
+                    vec![dir(
+                        &src_dir,
+                        vec![
+                            dir(&repo_root.join("src/nested"), vec![file(&nested_main)]),
+                            file(&old_file),
+                        ],
+                    )],
+                ),
+                vec![],
+                None,
+            );
+            detected_repositories.update(&mut app, |repositories, _ctx| {
+                repositories.insert_test_repo_root(canonical_repo_root.clone());
+            });
+            repository_metadata_model.update(&mut app, |model, ctx| {
+                model.insert_test_state(canonical_repo_root, state, ctx);
+            });
+            file_tree_view.update(&mut app, |view, ctx| {
+                view.set_is_active(true, ctx);
+                view.set_root_directories(vec![repo_root.clone()], ctx);
+                let root_dir = view
+                    .root_directories
+                    .get_mut(&std_path(&repo_root))
+                    .expect("root directory is tracked");
+                root_dir.expanded_folders.insert(std_path(&src_dir));
+                view.rebuild_flattened_items();
+            });
+
+            // Changes behind the watcher's back.
+            std::fs::remove_file(&old_file).unwrap();
+            std::fs::write(&added_file, "\n").unwrap();
+            std::fs::write(&added_root_file, "\n").unwrap();
+
+            file_tree_view.update(&mut app, |view, ctx| view.refresh(ctx));
+            let entry_contains = |app: &App, path: &std::path::Path| {
+                file_tree_view.read(app, |view, _ctx| {
+                    view.root_directories
+                        .get(&std_path(&repo_root))
+                        .is_some_and(|root_dir| root_dir.entry.contains(&std_path(path)))
+                })
+            };
+            for _ in 0..500 {
+                if entry_contains(&app, &added_file) && entry_contains(&app, &added_root_file) {
+                    break;
+                }
+                warpui::r#async::Timer::after(std::time::Duration::from_millis(10)).await;
+            }
+
+            assert!(
+                entry_contains(&app, &added_file),
+                "a new file in an expanded folder"
+            );
+            assert!(
+                entry_contains(&app, &added_root_file),
+                "a new file in the root"
+            );
+            assert!(!entry_contains(&app, &old_file), "a deleted file is gone");
+            assert!(
+                entry_contains(&app, &nested_main),
+                "loaded contents are kept"
+            );
+            file_tree_view.read(&app, |view, _ctx| {
+                let shown = flattened_paths(view, &repo_root);
+                assert!(shown.contains(&std_path(&added_file)), "{shown:?}");
+                assert!(!shown.contains(&std_path(&old_file)), "{shown:?}");
+            });
+        });
+    });
+}

@@ -1704,6 +1704,46 @@ impl FileTreeView {
     /// leaving all other roots untouched. Use this when only one root's
     /// backing data has changed (e.g. a metadata update) to avoid
     /// unnecessarily re-flattening — and re-rendering — unrelated roots.
+    /// The Project Explorer's refresh button: re-reads each local root and every expanded folder
+    /// in it, so files created or deleted behind the file watcher's back show up. Loaded folders
+    /// keep their contents (see `RepoMetadataModel::refresh_directory`); the tree updates when
+    /// the model reports the new listings.
+    #[cfg(feature = "local_fs")]
+    pub(crate) fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
+        let targets: Vec<(StandardizedPath, Vec<StandardizedPath>)> = self
+            .root_directories
+            .iter()
+            .filter(|(_, root_dir)| !root_dir.is_remote())
+            .map(|(root_path, root_dir)| {
+                let backing_root = (**root_dir.entry.root_directory()).clone();
+                let dirs: HashSet<StandardizedPath> = std::iter::once(root_path)
+                    .chain(&root_dir.expanded_folders)
+                    .filter(|dir| {
+                        matches!(
+                            root_dir.entry.get(dir),
+                            Some(FileTreeEntryState::Directory(_))
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                (backing_root, dirs.into_iter().collect())
+            })
+            .collect();
+        for (backing_root, dirs) in targets {
+            for dir in dirs {
+                let result = self.repository_metadata_model.update(
+                    ctx,
+                    |model: &mut RepoMetadataModel, ctx| {
+                        model.refresh_directory(&backing_root, &dir, ctx)
+                    },
+                );
+                if let Err(error) = result {
+                    log::warn!("Failed to refresh directory {dir}: {error}");
+                }
+            }
+        }
+    }
+
     fn rebuild_flattened_items_for_root(&mut self, target_root: &StandardizedPath) {
         self.rebuild_flatten_items_impl(None, None, Some(target_root));
     }

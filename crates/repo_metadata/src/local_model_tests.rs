@@ -2735,6 +2735,98 @@ fn load_directory_completion_resolves_after_tree_update() {
     });
 }
 
+/// A refresh picks up entries created and deleted behind the watcher's back, and keeps what's
+/// loaded below the refreshed directory (a plain load would reset its subdirectories to
+/// unloaded and drop their contents).
+#[cfg(feature = "local_fs")]
+#[test]
+fn refresh_directory_updates_listing_and_keeps_loaded_subdirectories() {
+    VirtualFS::test("refresh_directory_keeps_loaded", |dirs, mut vfs| {
+        vfs.mkdir("workspace/sub/inner").with_files(vec![
+            Stub::FileWithContent("workspace/file.txt", "x"),
+            Stub::FileWithContent("workspace/sub/inner/deep.txt", "x"),
+            Stub::FileWithContent("workspace/sub/gone.txt", "x"),
+        ]);
+        let tests_dir = dirs.tests().to_path_buf();
+        let path = {
+            let tests_dir = tests_dir.clone();
+            move |relative: &str| {
+                StandardizedPath::from_local_canonicalized(&tests_dir.join(relative)).unwrap()
+            }
+        };
+        let (root, sub, inner) = (
+            path("workspace"),
+            path("workspace/sub"),
+            path("workspace/sub/inner"),
+        );
+        let deep = path("workspace/sub/inner/deep.txt");
+        let file = path("workspace/file.txt");
+        let gone = path("workspace/sub/gone.txt");
+
+        App::test((), |mut app| async move {
+            let model_handle = app.add_model(|_| LocalRepoMetadataModel::new_for_test());
+            model_handle.update(&mut app, |model, ctx| {
+                model
+                    .index_lazy_loaded_path(&root, ctx)
+                    .expect("should index lazy path");
+            });
+            await_build_tasks_for_repo(&mut app, &model_handle, &root).await;
+            for dir in [&sub, &inner] {
+                model_handle.update(&mut app, |model, ctx| {
+                    model
+                        .load_directory(&root, dir, ctx)
+                        .expect("should load directory");
+                });
+                await_build_tasks_for_repo(&mut app, &model_handle, &root).await;
+            }
+
+            // Changes the tree doesn't know about yet.
+            std::fs::remove_file(file.to_local_path_lossy()).unwrap();
+            std::fs::remove_file(gone.to_local_path_lossy()).unwrap();
+            std::fs::write(tests_dir.join("workspace/new.txt"), "x").unwrap();
+            std::fs::write(tests_dir.join("workspace/sub/added.txt"), "x").unwrap();
+            let new = path("workspace/new.txt");
+            let added = path("workspace/sub/added.txt");
+
+            for dir in [&root, &sub] {
+                model_handle.update(&mut app, |model, ctx| {
+                    model
+                        .refresh_directory(&root, dir, ctx)
+                        .expect("should refresh directory");
+                });
+                await_build_tasks_for_repo(&mut app, &model_handle, &root).await;
+            }
+
+            model_handle.read(&app, |model, _ctx| {
+                let Some(IndexedRepoState::Indexed(state)) = model.repository_state(&root) else {
+                    panic!("expected indexed lazy-loaded path");
+                };
+                let entry = &state.entry;
+                assert!(entry.contains(&new), "a new file in the root shows up");
+                assert!(
+                    !entry.contains(&file),
+                    "a deleted file in the root goes away"
+                );
+                assert!(
+                    entry.contains(&added),
+                    "a new file in a subdirectory shows up"
+                );
+                assert!(
+                    !entry.contains(&gone),
+                    "a deleted file in a subdirectory goes away"
+                );
+                assert!(entry.contains(&deep), "loaded contents below stay");
+                for dir in [&sub, &inner] {
+                    assert!(
+                        entry.get(dir).is_some_and(|state| state.loaded()),
+                        "{dir} stays loaded"
+                    );
+                }
+            });
+        });
+    });
+}
+
 #[cfg(feature = "local_fs")]
 #[test]
 fn load_directory_with_completion_coalesces_duplicate_inflight_load() {

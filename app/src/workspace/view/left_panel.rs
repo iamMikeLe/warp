@@ -88,6 +88,7 @@ struct MouseStateHandles {
     notes_button: MouseStateHandle,
     open_terminal_button: MouseStateHandle,
     sign_in_button: MouseStateHandle,
+    refresh_project_explorer_button: MouseStateHandle,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +105,8 @@ pub enum LeftPanelAction {
     /// Open a new terminal at the right edge of the current tab (e.g. after closing the last one).
     OpenTerminal,
     SignIn,
+    /// Re-read the Project Explorer's folders from disk.
+    RefreshProjectExplorer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -811,6 +814,9 @@ impl LeftPanelView {
             LeftPanelAction::Notes => handles.notes_button.clone(),
             LeftPanelAction::OpenTerminal => handles.open_terminal_button.clone(),
             LeftPanelAction::SignIn => handles.sign_in_button.clone(),
+            LeftPanelAction::RefreshProjectExplorer => {
+                handles.refresh_project_explorer_button.clone()
+            }
         }
     }
 
@@ -1208,6 +1214,47 @@ impl Entity for LeftPanelView {
 }
 
 impl LeftPanelView {
+    /// A refresh button in the header while the Project Explorer is shown: re-reads its folders
+    /// from disk, for changes the file watcher missed.
+    fn refresh_project_explorer_button(
+        &self,
+        active_view: ToolPanelView,
+        availability: ToolPanelAvailability,
+        appearance: &Appearance,
+    ) -> Option<Box<dyn Element>> {
+        if active_view != ToolPanelView::ProjectExplorer
+            || availability != ToolPanelAvailability::Available
+        {
+            return None;
+        }
+        let tooltip = appearance
+            .ui_builder()
+            .tool_tip("Refresh".to_string())
+            .build()
+            .finish();
+        let icon_color = appearance
+            .theme()
+            .sub_text_color(appearance.theme().background());
+        Some(
+            icon_button_with_color(
+                appearance,
+                icons::Icon::Refresh,
+                false,
+                self.mouse_state_handles
+                    .refresh_project_explorer_button
+                    .clone(),
+                icon_color,
+            )
+            .with_tooltip(move || tooltip)
+            .build()
+            .on_click(|ctx, _, _| {
+                ctx.dispatch_typed_action(LeftPanelAction::RefreshProjectExplorer);
+            })
+            .with_cursor(Cursor::PointingHand)
+            .finish(),
+        )
+    }
+
     fn close_button(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
         let ui_builder = appearance.ui_builder().clone();
         let tooltip_keybinding =
@@ -1260,7 +1307,9 @@ impl LeftPanelView {
                 LeftPanelAction::GitGraph => self.active_view.get() == ToolPanelView::GitGraph,
                 LeftPanelAction::Worktrees => self.active_view.get() == ToolPanelView::Worktrees,
                 LeftPanelAction::Notes => self.active_view.get() == ToolPanelView::Notes,
-                LeftPanelAction::OpenTerminal | LeftPanelAction::SignIn => false,
+                LeftPanelAction::OpenTerminal
+                | LeftPanelAction::SignIn
+                | LeftPanelAction::RefreshProjectExplorer => false,
             };
         }
     }
@@ -1404,6 +1453,12 @@ impl LeftPanelView {
                 active_view_state::set(self, ToolPanelView::ConversationListView, ctx);
                 if self.active_view_availability(ctx) == ToolPanelAvailability::Available {
                     send_telemetry_from_ctx!(TelemetryEvent::ConversationListViewOpened, ctx);
+                }
+            }
+            LeftPanelAction::RefreshProjectExplorer => {
+                #[cfg(feature = "local_fs")]
+                if let Some(file_tree_view) = self.active_file_tree_view(ctx) {
+                    file_tree_view.update(ctx, |view, ctx| view.refresh(ctx));
                 }
             }
             LeftPanelAction::Notes => {
@@ -1663,7 +1718,18 @@ impl View for LeftPanelView {
                         .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_child(Shrinkable::new(1.0, header_left).finish())
-                        .with_child(self.close_button(appearance, app))
+                        .with_child(
+                            Flex::row()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                .with_spacing(4.0)
+                                .with_children(self.refresh_project_explorer_button(
+                                    active_view,
+                                    availability,
+                                    appearance,
+                                ))
+                                .with_child(self.close_button(appearance, app))
+                                .finish(),
+                        )
                         .finish(),
                 )
                 .with_height(PANE_HEADER_HEIGHT)

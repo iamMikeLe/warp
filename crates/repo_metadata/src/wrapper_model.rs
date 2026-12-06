@@ -355,6 +355,22 @@ impl RepoMetadataModel {
         })
     }
 
+    /// Re-reads a directory inside an already-tracked local tree, keeping the contents of its
+    /// loaded subdirectories (a user's explicit refresh).
+    #[cfg(feature = "local_fs")]
+    pub fn refresh_directory(
+        &self,
+        repo_root: &StandardizedPath,
+        dir_path: &StandardizedPath,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<(), RepoMetadataError> {
+        let repo_root = repo_root.clone();
+        let dir_path = dir_path.clone();
+        self.local.update(ctx, |local, ctx| {
+            local.refresh_directory(&repo_root, &dir_path, ctx)
+        })
+    }
+
     /// Loads a specific directory inside an already-tracked local tree and returns a future that
     /// resolves once the async load has been applied or rejected.
     #[cfg(feature = "local_fs")]

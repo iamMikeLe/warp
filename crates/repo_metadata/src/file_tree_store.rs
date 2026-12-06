@@ -61,6 +61,56 @@ impl FileTreeEntry {
         Arc::make_mut(&mut self.state_map).insert_entry_at_path(path, entry);
     }
 
+    /// Brings a directory up to date with `listing`, a fresh one-level read of it (as a lazy
+    /// directory load builds): children that are gone are removed with their contents, new ones
+    /// are added, and children still there are kept as they are, so loaded subdirectories keep
+    /// their contents. A child that changed between file and directory is replaced. Returns
+    /// whether the directory was in the tree (nothing changes otherwise).
+    pub fn refresh_directory_listing(&mut self, listing: Entry) -> bool {
+        let Entry::Directory(listing) = listing else {
+            return false;
+        };
+        let dir = listing.path;
+        if self
+            .get(&dir)
+            .and_then(FileTreeEntryState::as_directory)
+            .is_none()
+        {
+            return false;
+        }
+        let fresh: std::collections::HashMap<StandardizedPath, Entry> = listing
+            .children
+            .into_iter()
+            .map(|child| (child.path().clone(), child))
+            .collect();
+        let gone: Vec<Arc<StandardizedPath>> = self
+            .child_paths(&dir)
+            .filter(|child| !fresh.contains_key(child.as_ref()))
+            .cloned()
+            .collect();
+        for child in gone {
+            self.remove(&child);
+        }
+        for (path, entry) in fresh {
+            let unchanged = matches!(
+                (self.get(&path), &entry),
+                (Some(FileTreeEntryState::Directory(_)), Entry::Directory(_))
+                    | (Some(FileTreeEntryState::File(_)), Entry::File(_))
+            );
+            if unchanged {
+                continue;
+            }
+            if self.contains(&path) {
+                self.remove(&path);
+            }
+            self.insert_entry_at_path(Arc::new(path), entry);
+        }
+        if let Some(FileTreeEntryState::Directory(directory)) = self.get_mut(&dir) {
+            directory.loaded = true;
+        }
+        true
+    }
+
     pub fn child_paths(
         &self,
         path: &StandardizedPath,
