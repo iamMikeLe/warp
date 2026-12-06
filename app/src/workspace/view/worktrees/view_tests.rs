@@ -4,7 +4,7 @@ use warpui::elements::{ClippedScrollStateHandle, MouseStateHandle};
 
 use super::super::data::{AgentSession, AgentStatus, WorktreeEntry, WorktreeInfo};
 use super::super::tree::build_tree;
-use super::render_tree;
+use super::{agent_display_name, agents_count_label, render_tree};
 use crate::workspace::view::git_graph::test_support::lay_out;
 
 fn worktree(
@@ -38,6 +38,8 @@ fn agent(pid: u32, status: AgentStatus) -> AgentSession {
         name: format!("agent-{pid}"),
         cwd: PathBuf::from("/repo"),
         status,
+        session_id: None,
+        is_subagent: false,
     }
 }
 
@@ -74,4 +76,50 @@ fn flowchart_lays_out() {
             appearance,
         )
     });
+}
+
+fn subagent(name: &str) -> AgentSession {
+    AgentSession {
+        pid: 1,
+        name: name.into(),
+        cwd: PathBuf::from("/repo"),
+        status: AgentStatus::Working,
+        session_id: None,
+        is_subagent: true,
+    }
+}
+
+#[test]
+fn cards_count_sessions_and_subagents() {
+    assert_eq!(
+        agents_count_label(&[agent(1, AgentStatus::Idle)]),
+        "1 agent"
+    );
+    assert_eq!(
+        agents_count_label(&[agent(1, AgentStatus::Idle), agent(2, AgentStatus::Working)]),
+        "2 agents"
+    );
+    assert_eq!(agents_count_label(&[subagent("a")]), "1 subagent");
+    assert_eq!(
+        agents_count_label(&[agent(1, AgentStatus::Idle), subagent("a"), subagent("b")]),
+        "1 agent · 2 subagents"
+    );
+}
+
+#[test]
+fn long_subagent_descriptions_are_shortened() {
+    assert_eq!(
+        agent_display_name(&subagent("Fix the login bug")),
+        "Fix the login bug"
+    );
+    assert_eq!(
+        agent_display_name(&subagent(
+            "Implement the worktree search input with filtering"
+        )),
+        "Implement the worktree…"
+    );
+    // A session's own name is shown as it is.
+    let mut session = agent(1, AgentStatus::Idle);
+    session.name = "a session name that is quite long indeed".into();
+    assert_eq!(agent_display_name(&session), session.name);
 }

@@ -29,7 +29,7 @@ use warpui::text_layout::{ClipConfig, ClipDirection, ClipStyle};
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
-use super::data::{AgentStatus, WorktreeInfo, summary_status};
+use super::data::{AgentSession, AgentStatus, WorktreeInfo, summary_status};
 use super::gutter::TreeGutter;
 use super::tree::{NodeKind, TreeRow, build_filtered_tree};
 use crate::appearance::Appearance;
@@ -981,7 +981,7 @@ fn agents_line(worktree: &WorktreeInfo, appearance: &Appearance) -> Box<dyn Elem
     let count = worktree.agents.len();
     row = row.with_child(
         Text::new_inline(
-            format!("{count} agent{}", plural(count)),
+            agents_count_label(&worktree.agents),
             appearance.ui_font_family(),
             appearance.ui_font_size() - 1.,
         )
@@ -998,7 +998,7 @@ fn agents_line(worktree: &WorktreeInfo, appearance: &Appearance) -> Box<dyn Elem
         let label = if agent.name.is_empty() {
             agent.status.label().to_string()
         } else {
-            format!("{} {}", agent.name, agent.status.label())
+            format!("{} {}", agent_display_name(agent), agent.status.label())
         };
         row = row.with_child(
             Container::new(
@@ -1034,6 +1034,29 @@ fn agents_line(worktree: &WorktreeInfo, appearance: &Appearance) -> Box<dyn Elem
         );
     }
     Container::new(row.finish()).with_margin_top(4.).finish()
+}
+
+/// "2 agents", "3 subagents" or "1 agent · 2 subagents" for a card.
+pub(super) fn agents_count_label(agents: &[AgentSession]) -> String {
+    let subagents = agents.iter().filter(|agent| agent.is_subagent).count();
+    let sessions = agents.len() - subagents;
+    let sessions_label = format!("{sessions} agent{}", plural(sessions));
+    let subagents_label = format!("{subagents} subagent{}", plural(subagents));
+    match (sessions, subagents) {
+        (_, 0) => sessions_label,
+        (0, _) => subagents_label,
+        _ => format!("{sessions_label} · {subagents_label}"),
+    }
+}
+
+/// A subagent is named after its task description, which can be a sentence: keep a few words.
+pub(super) fn agent_display_name(agent: &AgentSession) -> String {
+    const MAX_CHARS: usize = 24;
+    if !agent.is_subagent || agent.name.chars().count() <= MAX_CHARS {
+        return agent.name.clone();
+    }
+    let short: String = agent.name.chars().take(MAX_CHARS - 1).collect();
+    format!("{}…", short.trim_end())
 }
 
 impl Entity for WorktreesView {
