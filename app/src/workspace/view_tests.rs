@@ -1240,6 +1240,50 @@ fn test_open_file_with_target_event_preserves_requested_line() {
     });
 }
 
+/// Cmd+Option+T opens a terminal in the current tab (like the toolbox's terminal button), instead
+/// of a new tab.
+#[cfg(target_os = "macos")]
+#[test]
+fn test_open_terminal_in_current_tab_shortcut() {
+    use warpui::keymap::Keystroke;
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        // Needed by a new terminal pane.
+        app.add_singleton_model(crate::settings::import::model::ImportedConfigModel::new);
+        app.update(|ctx| {
+            ctx.register_editable_bindings([
+                crate::workspace::open_terminal_in_current_tab_binding(),
+            ])
+        });
+        let workspace = mock_workspace(&mut app);
+        let window_id = app.read(|ctx| workspace.window_id(ctx));
+        let counts = |app: &App| {
+            workspace.read(app, |workspace, ctx| {
+                (
+                    workspace.tab_count(),
+                    workspace
+                        .active_tab_pane_group()
+                        .as_ref(ctx)
+                        .terminal_pane_ids()
+                        .count(),
+                )
+            })
+        };
+        let (tabs, terminals) = counts(&app);
+
+        // The binding lives on the workspace (its "Workspace" context), whatever is focused inside.
+        let responder_chain = vec![workspace.id()];
+        let keystroke = Keystroke::parse("cmd-alt-t").unwrap();
+        assert!(
+            app.dispatch_keystroke(window_id, &responder_chain, &keystroke, false)
+                .unwrap(),
+            "the shortcut should be handled"
+        );
+        assert_eq!(counts(&app), (tabs, terminals + 1));
+    });
+}
+
 /// Pressing the Markdown display mode shortcut should swap a Markdown file between its raw code
 /// pane and its rendered pane, and should be left unhandled by a code pane showing any other file.
 #[cfg(feature = "local_fs")]
