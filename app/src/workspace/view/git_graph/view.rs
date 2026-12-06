@@ -439,6 +439,10 @@ pub(crate) struct GitGraphView {
     detail_scroll_state: ClippedScrollStateHandle,
     /// Mouse state of the refresh button.
     refresh_mouse_state: MouseStateHandle,
+    /// Whether the refresh button's `git fetch` is running. Further clicks are
+    /// ignored until it finishes: two fetches in one repository race for the
+    /// same ref locks, and the loser fails with "cannot lock ref".
+    fetch_in_flight: bool,
     stash_mouse_state: MouseStateHandle,
     pop_stash_mouse_state: MouseStateHandle,
     pull_mouse_state: MouseStateHandle,
@@ -776,6 +780,7 @@ impl GitGraphView {
             commit_scroll_state: ScrollStateHandle::default(),
             detail_scroll_state: ClippedScrollStateHandle::new(),
             refresh_mouse_state: MouseStateHandle::default(),
+            fetch_in_flight: false,
             stash_mouse_state: MouseStateHandle::default(),
             pop_stash_mouse_state: MouseStateHandle::default(),
             pull_mouse_state: MouseStateHandle::default(),
@@ -920,6 +925,10 @@ impl GitGraphView {
     fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
         #[cfg(not(target_family = "wasm"))]
         if let Some(repo) = self.current_repo_path() {
+            if self.fetch_in_flight {
+                return;
+            }
+            self.fetch_in_flight = true;
             // Captured before the state flips to Loading: only the failure
             // states (Error / NoRepo) need the full re-discovery below. A
             // Loading graph still holds the previous view — e.g. a second
@@ -936,17 +945,18 @@ impl GitGraphView {
             ctx.spawn(
                 async move { super::data::fetch_remotes(&repo).await },
                 move |view, result, ctx| {
+                    view.fetch_in_flight = false;
                     // Ignore the result if the user switched repos mid-fetch.
                     if view.current_repo_path().as_deref() != Some(expected.as_path()) {
+                        ctx.notify();
                         return;
                     }
                     // Fail-soft: a failed fetch (unreachable remote / auth /
-                    // timeout) still reloads the local graph, but we surface a
-                    // banner so the user knows the remote wasn't reached rather
-                    // than silently showing stale data.
-                    if result.is_err() {
-                        view.op_error =
-                            Some("Couldn't reach remote — showing local graph.".to_string());
+                    // timeout / another fetch holding the ref locks) still
+                    // reloads the local graph, but we surface a banner saying
+                    // why, rather than silently showing stale data.
+                    if let Err(err) = result {
+                        view.op_error = Some(fetch_error_message(&err.to_string()));
                     }
                     // Reload in place — keeping the selection, scroll
                     // position, and open detail — rather than going through
@@ -2398,7 +2408,7 @@ impl GitGraphView {
         let refresh = icon_button(
             appearance,
             Icon::Refresh,
-            false,
+            self.fetch_in_flight,
             self.refresh_mouse_state.clone(),
         )
         .build()
@@ -2408,7 +2418,9 @@ impl GitGraphView {
         .finish();
 
         let mut right = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-        if FeatureFlag::GitGraphWrite.is_enabled() && matches!(self.state, LoadState::Loaded) {
+        if FeatureFlag::GitGraphWrite.is_enabled()
+            && header_ops_visible(&self.state, !self.commits.is_empty())
+        {
             let pop = GitGraphAction::BeginWriteOp(GitWriteOp::StashPop {
                 selector: "stash@{0}".to_string(),
             });
@@ -3749,6 +3761,42 @@ fn render_loading_more_row(
         .with_horizontal_padding(12.)
         .with_vertical_padding(4.)
         .finish()
+}
+
+/// Whether the header's Pull / Push / Stash / Pop buttons show. They need a
+/// loaded graph, but a reload over a graph already on screen (refresh,
+/// auto-refresh) keeps them, so they don't blink out on every reload.
+fn header_ops_visible(state: &LoadState, has_commits: bool) -> bool {
+    match state {
+        LoadState::Loaded => true,
+        LoadState::Loading => has_commits,
+        LoadState::NoRepo | LoadState::Error(_) => false,
+    }
+}
+
+/// The banner shown when the refresh button's `git fetch` fails (the local
+/// graph still reloads). `raw` is the error from the fetch, which for a git
+/// failure carries git's stderr.
+fn fetch_error_message(raw: &str) -> String {
+    const SUFFIX: &str = "showing local graph.";
+    let lower = raw.to_lowercase();
+    if lower.contains("cannot lock ref") || lower.contains(".lock': file exists") {
+        return format!(
+            "Another git fetch was running in this repository — {SUFFIX} Refresh again to retry."
+        );
+    }
+    const UNREACHABLE: [&str; 6] = [
+        "timed out",
+        "could not resolve host",
+        "could not read from remote repository",
+        "unable to access",
+        "connection refused",
+        "network is unreachable",
+    ];
+    if UNREACHABLE.iter().any(|needle| lower.contains(needle)) {
+        return format!("Couldn't reach remote — {SUFFIX}");
+    }
+    format!("Fetch failed: {} — {SUFFIX}", clean_git_error(raw))
 }
 
 /// Condenses `run_git_command`'s raw error (of the form
