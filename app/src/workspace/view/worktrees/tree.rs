@@ -4,6 +4,7 @@
 //! branch node. Rows come out in depth-first order with the guide lines each row draws.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 use super::data::WorktreeInfo;
 
@@ -33,7 +34,36 @@ enum Key {
     Worktree(usize),
 }
 
+/// Every worktree's row (the panel itself always goes through [`build_filtered_tree`]).
+#[cfg(test)]
 pub(crate) fn build_tree(worktrees: &[WorktreeInfo]) -> Vec<TreeRow> {
+    build_filtered_tree(worktrees, "")
+}
+
+/// Whether a worktree matches a search: its name, branch, base branch, or its path below the
+/// main worktree (`repo`) contains `query` (lower-cased). The part of the path every worktree
+/// shares doesn't count, or typing the repository's name would match them all.
+fn worktree_matches(worktree: &WorktreeInfo, repo: Option<&Path>, query: &str) -> bool {
+    let contains = |text: &str| text.to_lowercase().contains(query);
+    let path = &worktree.entry.path;
+    let own_path = repo
+        .and_then(|repo| path.strip_prefix(repo).ok())
+        .unwrap_or(path);
+    contains(&worktree.entry.name())
+        || worktree.entry.branch.as_deref().is_some_and(contains)
+        || worktree.base.as_deref().is_some_and(contains)
+        || contains(&own_path.to_string_lossy())
+}
+
+/// [`build_tree`] narrowed to the worktrees matching `query` (case-insensitive; empty keeps
+/// all) and the worktrees above them, so a match keeps its place in the flowchart. Branch nodes
+/// stay when something under them does.
+pub(crate) fn build_filtered_tree(worktrees: &[WorktreeInfo], query: &str) -> Vec<TreeRow> {
+    let query = query.trim().to_lowercase();
+    let repo = worktrees
+        .iter()
+        .find(|w| w.entry.is_main)
+        .map(|w| w.entry.path.as_path());
     let by_branch: BTreeMap<&str, usize> = worktrees
         .iter()
         .enumerate()
@@ -64,9 +94,28 @@ pub(crate) fn build_tree(worktrees: &[WorktreeInfo]) -> Vec<TreeRow> {
         }
     }
 
+    // Keep each match and the chain of worktrees above it.
+    let mut keep = vec![false; worktrees.len()];
+    for i in (0..worktrees.len()).filter(|&i| worktree_matches(&worktrees[i], repo, &query)) {
+        let mut current = Some(i);
+        while let Some(j) = current {
+            if keep[j] {
+                break;
+            }
+            keep[j] = true;
+            current = match parents[j] {
+                Some(Key::Worktree(parent)) => Some(parent),
+                _ => None,
+            };
+        }
+    }
+
     let mut children: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
     let mut roots: Vec<Key> = Vec::new();
     for (i, parent) in parents.iter().enumerate() {
+        if !keep[i] {
+            continue;
+        }
         match parent {
             Some(key) => {
                 children.entry(key.clone()).or_default().push(i);

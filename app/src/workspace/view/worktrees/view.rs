@@ -26,13 +26,14 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::geometry::vector::{Vector2F, vec2f};
 use warpui::text_layout::{ClipConfig, ClipDirection, ClipStyle};
-use warpui::ui_components::components::UiComponent;
+use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
 use super::data::{AgentStatus, WorktreeInfo, summary_status};
 use super::gutter::TreeGutter;
-use super::tree::{NodeKind, TreeRow, build_tree};
+use super::tree::{NodeKind, TreeRow, build_filtered_tree};
 use crate::appearance::Appearance;
+use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
 use crate::menu::{Menu, MenuItem, MenuItemFields};
 use crate::ui_components::buttons::icon_button;
 use crate::workspace::view::git_graph::view::relative_time;
@@ -114,6 +115,10 @@ pub(crate) struct WorktreesView {
     menu_offset: Vector2F,
     confirm_remove: Option<PathBuf>,
     error: Option<String>,
+    /// The search box above the flowchart.
+    search_input: ViewHandle<EditorView>,
+    /// The search box's text, trimmed: the flowchart shows the worktrees matching it.
+    search_query: String,
 }
 
 impl WorktreesView {
@@ -129,6 +134,16 @@ impl WorktreesView {
                 me.menu_open = false;
                 ctx.notify();
             }
+        });
+        let search_input = ctx.add_view(|ctx| {
+            let mut editor = EditorView::single_line(SingleLineEditorOptions::default(), ctx);
+            editor.set_placeholder_text("Search worktrees…", ctx);
+            editor
+        });
+        ctx.subscribe_to_view(&search_input, |me, _, event, ctx| match event {
+            EditorEvent::Edited(_) => me.on_search_changed(ctx),
+            EditorEvent::Escape => me.clear_search(ctx),
+            _ => {}
         });
         Self {
             anchor: None,
@@ -152,7 +167,31 @@ impl WorktreesView {
             menu_offset: Vector2F::zero(),
             confirm_remove: None,
             error: None,
+            search_input,
+            search_query: String::new(),
         }
+    }
+
+    fn on_search_changed(&mut self, ctx: &mut ViewContext<Self>) {
+        let query = self
+            .search_input
+            .as_ref(ctx)
+            .buffer_text(ctx)
+            .trim()
+            .to_string();
+        if query != self.search_query {
+            self.search_query = query;
+            self.rows = Arc::new(build_filtered_tree(&self.worktrees, &self.search_query));
+            ctx.notify();
+        }
+    }
+
+    /// Escape in the search box: clear it, showing every worktree again.
+    fn clear_search(&mut self, ctx: &mut ViewContext<Self>) {
+        self.search_input.update(ctx, |editor, ctx| {
+            editor.set_buffer_text("", ctx);
+        });
+        self.on_search_changed(ctx);
     }
 
     /// Follows the focused terminal's directory: the panel shows that directory's repository.
@@ -319,7 +358,7 @@ impl WorktreesView {
     }
 
     fn set_worktrees(&mut self, worktrees: Vec<WorktreeInfo>) {
-        self.rows = Arc::new(build_tree(&worktrees));
+        self.rows = Arc::new(build_filtered_tree(&worktrees, &self.search_query));
         if self.card_mouse_states.len() != worktrees.len() {
             self.card_mouse_states = (0..worktrees.len())
                 .map(|_| MouseStateHandle::default())
@@ -468,6 +507,31 @@ impl WorktreesView {
         .with_horizontal_padding(12.)
         .with_vertical_padding(6.)
         .finish()
+    }
+
+    fn render_search(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let input = appearance
+            .ui_builder()
+            .text_input(self.search_input.clone())
+            .with_style(UiComponentStyles {
+                border_width: Some(1.),
+                border_color: Some(theme.outline().into()),
+                border_radius: Some(CornerRadius::with_all(Radius::Pixels(4.))),
+                padding: Some(Coords {
+                    top: 5.,
+                    bottom: 5.,
+                    left: 8.,
+                    right: 8.,
+                }),
+                ..Default::default()
+            })
+            .build()
+            .finish();
+        Container::new(input)
+            .with_horizontal_padding(12.)
+            .with_padding_bottom(6.)
+            .finish()
     }
 
     fn render_confirm(&self, path: &Path, appearance: &Appearance) -> Box<dyn Element> {
@@ -1023,6 +1087,10 @@ impl View for WorktreesView {
             LoadState::Failed(err) => {
                 message(&format!("Couldn't list worktrees: {err}"), appearance)
             }
+            LoadState::Loaded if self.rows.is_empty() && !self.search_query.is_empty() => message(
+                &format!("No worktrees match “{}”.", self.search_query),
+                appearance,
+            ),
             LoadState::Loaded => render_tree(
                 &self.rows,
                 &self.worktrees,
@@ -1032,6 +1100,11 @@ impl View for WorktreesView {
                 appearance,
             ),
         };
+        // Searching needs something to search: only once worktrees are listed (and kept while a
+        // refresh reloads them).
+        if !self.worktrees.is_empty() {
+            column = column.with_child(self.render_search(appearance));
+        }
         column = column.with_child(Expanded::new(1.0, body).finish());
 
         let mut stack = Stack::new();
