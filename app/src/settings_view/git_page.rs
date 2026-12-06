@@ -1,0 +1,450 @@
+//! The "Git" settings tab. Contains the Git Graph panel visibility toggle and the repository scan
+//! depth; future git-related options (branch filtering, connector style, etc.) can simply be added
+//! to `widgets` as a new [`SettingsWidget`], with no change to the page structure.
+
+use settings::{Setting as _, ToggleableSetting as _};
+use warpui::elements::{Element, Flex};
+use warpui::keymap::ContextPredicate;
+use warpui::ui_components::components::UiComponent;
+use warpui::ui_components::switch::SwitchStateHandle;
+use warpui::{
+    Action, AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
+};
+
+use super::settings_page::{
+    MatchData, PageType, SettingsPageEvent, SettingsPageMeta, SettingsPageViewHandle,
+    SettingsWidget, add_setting, render_body_item, render_dropdown_item,
+};
+use super::{
+    LocalOnlyIconState, SettingsAction, SettingsSection, ToggleSettingActionPair, ToggleState,
+    flags,
+};
+use crate::appearance::Appearance;
+use crate::features::FeatureFlag;
+use crate::report_if_error;
+use crate::settings::{GitSettings, GitSettingsChangedEvent};
+use crate::view_components::{Dropdown, DropdownItem};
+
+/// The selectable repository scan depth options (value + display label). See
+/// [`crate::settings::GitSettings`] for the meaning of each depth. Only the common values 0–3 are
+/// offered; deeper scans are rarely needed and can still be set by editing the toml directly.
+const SCAN_DEPTH_OPTIONS: &[(u32, &str)] = &[
+    (0, "Current folder only"),
+    (1, "1 level (direct subfolders)"),
+    (2, "2 levels"),
+    (3, "3 levels"),
+];
+
+/// This page's action. `PartialEq` is required to satisfy the scan depth dropdown's
+/// [`crate::view_components::dropdown::DropdownItemAction`] bound.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GitSettingsPageAction {
+    /// Toggle the visibility of the Git Graph panel.
+    ToggleShowGitGraph,
+    /// Toggle the visibility of the Worktrees panel.
+    ToggleShowWorktrees,
+    /// Toggle whether stashes are shown in the Git Graph.
+    ToggleShowStashes,
+    /// Toggle loading author pictures from Gravatar.
+    ToggleGravatar,
+    /// Set the repository scan depth.
+    SetScanDepth(u32),
+}
+
+/// Command Palette entries for the Git toggles ("Show/Hide ..."), as AGENTS.md asks of every
+/// toggle setting.
+pub fn init_actions_from_parent_view<T: Action + Clone>(
+    app: &mut AppContext,
+    context: &ContextPredicate,
+    builder: fn(SettingsAction) -> T,
+) {
+    if !FeatureFlag::GitGraph.is_enabled() {
+        return;
+    }
+    ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
+        vec![
+            ToggleSettingActionPair::new(
+                "git graph panel",
+                builder(SettingsAction::Git(
+                    GitSettingsPageAction::ToggleShowGitGraph,
+                )),
+                context,
+                flags::SHOW_GIT_GRAPH_CONTEXT_FLAG,
+            ),
+            ToggleSettingActionPair::new(
+                "worktrees panel",
+                builder(SettingsAction::Git(
+                    GitSettingsPageAction::ToggleShowWorktrees,
+                )),
+                context,
+                flags::SHOW_WORKTREES_CONTEXT_FLAG,
+            ),
+            ToggleSettingActionPair::new(
+                "stashes in git graph",
+                builder(SettingsAction::Git(
+                    GitSettingsPageAction::ToggleShowStashes,
+                )),
+                context,
+                flags::GIT_GRAPH_STASHES_CONTEXT_FLAG,
+            ),
+            ToggleSettingActionPair::new(
+                "gravatar pictures in git graph",
+                builder(SettingsAction::Git(GitSettingsPageAction::ToggleGravatar)),
+                context,
+                flags::GIT_GRAPH_GRAVATAR_CONTEXT_FLAG,
+            ),
+        ],
+        app,
+    );
+}
+
+pub struct GitSettingsPageView {
+    page: PageType<Self>,
+    /// The repository scan depth dropdown (a subview that dispatches [`GitSettingsPageAction::SetScanDepth`]).
+    scan_depth_dropdown: ViewHandle<Dropdown<GitSettingsPageAction>>,
+}
+
+impl GitSettingsPageView {
+    pub fn new(ctx: &mut ViewContext<Self>) -> Self {
+        let scan_depth_dropdown = ctx.add_typed_action_view(Dropdown::new);
+        Self::update_scan_depth_dropdown(scan_depth_dropdown.clone(), ctx);
+
+        // Refresh the dropdown selection when the depth changes elsewhere (cloud sync / reset / edits on this page).
+        ctx.subscribe_to_model(&GitSettings::handle(ctx), |me, _, event, ctx| {
+            if matches!(event, GitSettingsChangedEvent::GitGraphScanDepth { .. }) {
+                Self::update_scan_depth_dropdown(me.scan_depth_dropdown.clone(), ctx);
+                ctx.notify();
+            }
+        });
+
+        let widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
+            Box::new(ShowGitGraphToggleWidget::default()),
+            Box::new(ShowStashesToggleWidget::default()),
+            Box::new(ShowWorktreesToggleWidget::default()),
+            Box::new(GravatarToggleWidget::default()),
+            Box::new(ScanDepthWidget::default()),
+        ];
+        Self {
+            page: PageType::new_uncategorized(widgets, None),
+            scan_depth_dropdown,
+        }
+    }
+
+    /// Refresh the scan depth dropdown's menu items and selection from the current setting value.
+    fn update_scan_depth_dropdown(
+        dropdown: ViewHandle<Dropdown<GitSettingsPageAction>>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        dropdown.update(ctx, |dropdown, ctx| {
+            let current = *GitSettings::as_ref(ctx).git_graph_scan_depth.value();
+            let selected_index = SCAN_DEPTH_OPTIONS
+                .iter()
+                .position(|(value, _)| *value == current)
+                .unwrap_or(0);
+            dropdown.set_items(
+                SCAN_DEPTH_OPTIONS
+                    .iter()
+                    .map(|(value, label)| {
+                        DropdownItem::new(
+                            label.to_string(),
+                            GitSettingsPageAction::SetScanDepth(*value),
+                        )
+                    })
+                    .collect(),
+                ctx,
+            );
+            dropdown.set_selected_by_index(selected_index, ctx);
+        });
+    }
+}
+
+impl Entity for GitSettingsPageView {
+    type Event = SettingsPageEvent;
+}
+
+impl View for GitSettingsPageView {
+    fn ui_name() -> &'static str {
+        "GitSettingsPage"
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        self.page.render(self, app)
+    }
+}
+
+impl TypedActionView for GitSettingsPageView {
+    type Action = GitSettingsPageAction;
+
+    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        match action {
+            GitSettingsPageAction::ToggleShowGitGraph => {
+                GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_git_graph.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            GitSettingsPageAction::ToggleShowStashes => {
+                GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_git_graph_stashes.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            GitSettingsPageAction::ToggleShowWorktrees => {
+                GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_worktrees.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            GitSettingsPageAction::ToggleGravatar => {
+                GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.git_graph_gravatar.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            GitSettingsPageAction::SetScanDepth(depth) => {
+                GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.git_graph_scan_depth.set_value(*depth, ctx));
+                });
+                ctx.notify();
+            }
+        }
+    }
+}
+
+impl SettingsPageMeta for GitSettingsPageView {
+    fn section() -> SettingsSection {
+        SettingsSection::Git
+    }
+
+    fn should_render(&self, _ctx: &AppContext) -> bool {
+        true
+    }
+
+    fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {
+        self.page.update_filter(query, ctx)
+    }
+
+    fn scroll_to_widget(&mut self, widget_id: &'static str) {
+        self.page.scroll_to_widget(widget_id)
+    }
+
+    fn clear_highlighted_widget(&mut self) {
+        self.page.clear_highlighted_widget();
+    }
+}
+
+impl From<ViewHandle<GitSettingsPageView>> for SettingsPageViewHandle {
+    fn from(view_handle: ViewHandle<GitSettingsPageView>) -> Self {
+        SettingsPageViewHandle::Git(view_handle)
+    }
+}
+
+/// The Git Graph panel visibility toggle.
+#[derive(Default)]
+struct ShowGitGraphToggleWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for ShowGitGraphToggleWidget {
+    type View = GitSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "git graph commit history dag panel left tools"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let git_settings = GitSettings::as_ref(app);
+
+        render_body_item::<GitSettingsPageAction>(
+            "Git Graph".into(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*git_settings.show_git_graph)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(GitSettingsPageAction::ToggleShowGitGraph);
+                })
+                .finish(),
+            Some("Adds a read-only commit graph (DAG) panel to the left side tools panel.".into()),
+        )
+    }
+}
+
+/// Whether the Git Graph shows stashes.
+#[derive(Default)]
+struct ShowStashesToggleWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for ShowStashesToggleWidget {
+    type View = GitSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "git graph stash stashes show hide"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let git_settings = GitSettings::as_ref(app);
+
+        render_body_item::<GitSettingsPageAction>(
+            "Show stashes".into(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*git_settings.show_git_graph_stashes)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(GitSettingsPageAction::ToggleShowStashes);
+                })
+                .finish(),
+            Some(
+                "Shows each stash above the commit it was made on. Stashes made on branches \
+                 hidden by the branch filter are not shown."
+                    .into(),
+            ),
+        )
+    }
+}
+
+/// The Worktrees panel visibility toggle.
+#[derive(Default)]
+struct ShowWorktreesToggleWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for ShowWorktreesToggleWidget {
+    type View = GitSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "worktrees worktree panel agents claude flowchart show hide"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<GitSettingsPageAction>(
+            "Show Worktrees panel".into(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*GitSettings::as_ref(app).show_worktrees)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(GitSettingsPageAction::ToggleShowWorktrees);
+                })
+                .finish(),
+            Some(
+                "A tools-panel tab showing the repository's worktrees under the branches they \
+                 were created from, with the Claude Code agents working in each."
+                    .into(),
+            ),
+        )
+    }
+}
+
+/// Whether author avatars load from Gravatar.
+#[derive(Default)]
+struct GravatarToggleWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for GravatarToggleWidget {
+    type View = GitSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "git graph gravatar avatar profile picture author photo"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<GitSettingsPageAction>(
+            "Load author pictures from Gravatar".into(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*GitSettings::as_ref(app).git_graph_gravatar)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(GitSettingsPageAction::ToggleGravatar);
+                })
+                .finish(),
+            Some(
+                "Shows authors' Gravatar pictures on graph nodes and in commit details. This \
+                 sends a hash of each visible author's email to gravatar.com. Authors without a \
+                 picture keep their initials."
+                    .into(),
+            ),
+        )
+    }
+}
+
+/// The Git Graph repository scan depth dropdown.
+#[derive(Default)]
+struct ScanDepthWidget {}
+
+impl SettingsWidget for ScanDepthWidget {
+    type View = GitSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "git graph repository scan depth subfolder subdirectory multiple repos"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let mut column = Flex::column();
+        add_setting(
+            &mut column,
+            &GitSettings::as_ref(app).git_graph_scan_depth,
+            || {
+                render_dropdown_item::<GitSettingsPageAction>(
+                    appearance,
+                    "Repository scan depth:",
+                    None,
+                    None,
+                    LocalOnlyIconState::Hidden,
+                    None,
+                    &view.scan_depth_dropdown,
+                )
+            },
+        );
+        column.finish()
+    }
+}

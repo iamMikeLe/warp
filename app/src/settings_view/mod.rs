@@ -10,6 +10,7 @@ use code_editor_review_page::{EditorAndCodeReviewPageAction, EditorAndCodeReview
 use code_indexing_page::{CodeIndexingPageAction, CodeIndexingPageEvent};
 use environments_page::EnvironmentsPageView;
 use features_page::{FeaturesPageView, FeaturesSettingsPageEvent};
+use git_page::GitSettingsPageView;
 use itertools::Itertools as _;
 use keybindings::KeybindingsView;
 use knowledge_page::{KnowledgePageAction, KnowledgePageEvent, KnowledgePageView};
@@ -96,6 +97,7 @@ pub(crate) mod environments_page;
 mod execution_profile_view;
 mod features;
 mod features_page;
+mod git_page;
 pub(crate) mod handoff_environment_creation_modal;
 mod join_teams_modal;
 pub mod keybindings;
@@ -119,6 +121,7 @@ mod show_blocks_view;
 mod tab_menu;
 mod teams_page;
 mod telemetry;
+mod tools_panel_widget;
 mod transfer_ownership_confirmation_modal;
 pub mod update_environment_form;
 mod warp_agent_page;
@@ -316,6 +319,7 @@ pub enum SettingsSection {
     BillingAndUsage,
     Appearance,
     Features,
+    Git,
     Keybindings,
     Privacy,
     Referrals,
@@ -393,6 +397,7 @@ impl SettingsSection {
             Self::Teams => "Teams",
             Self::WarpDrive => "Warp Drive",
             Self::Warpify => "Warpify",
+            Self::Git => "Git",
             Self::WarpAgent => "Warp Agent",
             Self::AgentProfiles => "Profiles",
             Self::AgentMCPServers => "MCP servers",
@@ -429,6 +434,7 @@ impl SettingsSection {
             "Teams" => Self::Teams,
             "Warp Drive" | "WarpDrive" => Self::WarpDrive,
             "Warpify" => Self::Warpify,
+            "Git" => Self::Git,
             // "Oz" and "AI" are older names for what is now the Warp Agent page.
             "Warp Agent" | "Oz" | "AI" => Self::WarpAgent,
             "Profiles" | "AgentProfiles" => Self::AgentProfiles,
@@ -545,6 +551,15 @@ pub mod flags {
         "Match_Notebook_Font_Size_To_Terminal_Font_Size";
     pub const QUIT_WARNING_MODAL: &str = "Quit_Warning_Modal";
     pub const BLOCK_DIVIDERS_CONTEXT_FLAG: &str = "Block_Dividers_Enabled";
+    pub const ALTERNATE_BLOCK_BACKGROUNDS_CONTEXT_FLAG: &str =
+        "Alternate_Block_Backgrounds_Enabled";
+    pub const COLORED_FILE_ICONS_CONTEXT_FLAG: &str = "Colored_File_Icons_Enabled";
+    pub const SHOW_GIT_GRAPH_CONTEXT_FLAG: &str = "Show_Git_Graph_Enabled";
+    pub const SHOW_WORKTREES_CONTEXT_FLAG: &str = "Show_Worktrees_Enabled";
+    pub const GIT_GRAPH_STASHES_CONTEXT_FLAG: &str = "Git_Graph_Stashes_Enabled";
+    pub const GIT_GRAPH_GRAVATAR_CONTEXT_FLAG: &str = "Git_Graph_Gravatar_Enabled";
+    pub const RAINBOW_INDENT_CONTEXT_FLAG: &str = "Rainbow_Indent_Enabled";
+    pub const VERTICAL_TABS_NOTES_CONTEXT_FLAG: &str = "Vertical_Tabs_Notes_Enabled";
 
     pub const LOG_OUT_WARNING_MODAL: &str = "Log_Out_Warning_Modal";
     pub const SMART_SELECT_FLAG: &str = "Smart_Select_Enabled";
@@ -672,6 +687,7 @@ pub mod flags {
     pub const SHOW_CONVERSATION_HISTORY: &str = "ShowConversationHistory";
     pub const SHOW_PROJECT_EXPLORER: &str = "ShowProjectExplorer";
     pub const SHOW_GLOBAL_SEARCH: &str = "ShowGlobalSearch";
+    pub const SHOW_NOTES: &str = "ShowNotes";
     pub const SHOW_HIDDEN_FILES: &str = "ShowHiddenFiles";
 }
 
@@ -692,6 +708,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     code_indexing_page::init_actions_from_parent_view(app, context, builder);
     code_editor_review_page::init_actions_from_parent_view(app, context, builder);
     warp_drive_page::init_actions_from_parent_view(app, context, builder);
+    git_page::init_actions_from_parent_view(app, context, builder);
 
     if ChannelState::enable_debug_features() || cfg!(windows) {
         ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
@@ -1001,6 +1018,7 @@ pub enum SettingsAction {
     EditorAndCodeReview(EditorAndCodeReviewPageAction),
     WarpDrive(warp_drive_page::WarpDriveSettingsPageAction),
     WarpifyPageToggle(WarpifyPageAction),
+    Git(git_page::GitSettingsPageAction),
     Tab,
     Split(Direction),
     ToggleMaximizePane,
@@ -1163,6 +1181,7 @@ macro_rules! update_page {
             SettingsPageViewHandle::EditorAndCodeReview(handle) => {
                 $ctx.update_view(handle, $update)
             }
+            SettingsPageViewHandle::Git(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::BillingAndUsage(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::MCPServers(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::WarpDrive(handle) => $ctx.update_view(handle, $update),
@@ -1287,6 +1306,9 @@ impl SettingsView {
         });
         let editor_review_page_handle = ctx.add_typed_action_view(EditorAndCodeReviewPageView::new);
 
+        // Git page
+        let git_page_handle = ctx.add_typed_action_view(GitSettingsPageView::new);
+
         // Teams page, adding unconditionally, as `should_render` later on decides whether it
         // should be shown to the user or not
         let teams_page_handle = ctx.add_typed_action_view(TeamsPageView::new);
@@ -1381,6 +1403,7 @@ impl SettingsView {
             billing_and_usage_page,
             SettingsPage::new(code_indexing_page_handle),
             SettingsPage::new(editor_review_page_handle),
+            SettingsPage::new(git_page_handle),
             SettingsPage::new(teams_page_handle),
             SettingsPage::new(appearance_page_handle),
             SettingsPage::new(features_page_handle),
@@ -1425,6 +1448,7 @@ impl SettingsView {
                     SettingsSection::EditorAndCodeReview,
                 ],
             )),
+            SettingsNavItem::Page(SettingsSection::Git),
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
                 "Cloud platform",
                 vec![
@@ -2134,6 +2158,7 @@ impl SettingsView {
             SettingsPageViewHandle::MCPServers(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::CodeIndexing(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::EditorAndCodeReview(v) => v.as_ref(app).should_render(app),
+            SettingsPageViewHandle::Git(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::WarpDrive(v) => v.as_ref(app).should_render(app),
         }
     }
@@ -2740,6 +2765,15 @@ impl TypedActionView for SettingsView {
                 {
                     view.update(ctx, |view, ctx| {
                         view.handle_action(main_page_action, ctx);
+                    })
+                }
+            }
+            SettingsAction::Git(git_action) => {
+                if let Some(page) = self.settings_page(SettingsSection::Git)
+                    && let SettingsPageViewHandle::Git(view) = &page.view_handle
+                {
+                    view.update(ctx, |view, ctx| {
+                        view.handle_action(git_action, ctx);
                     })
                 }
             }

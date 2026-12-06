@@ -75,7 +75,8 @@ use crate::terminal::settings::{
     AltScreenPadding, AltScreenPaddingMode, Spacing, SpacingMode, TerminalSettings,
 };
 use crate::terminal::{
-    BlockListSettings, ShowBlockDividers, ShowJumpToBottomOfBlockButton, SizeInfo,
+    AlternateBlockBackgrounds, BlockListSettings, ShowBlockDividers, ShowJumpToBottomOfBlockButton,
+    SizeInfo,
 };
 use crate::themes::theme::{self, RespectSystemTheme, SelectedSystemThemes, ThemeKind, WarpTheme};
 use crate::themes::theme_chooser::ThemeChooserMode;
@@ -197,6 +198,38 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         ),
     );
 
+    toggle_binding_pairs.push(
+        ToggleSettingActionPair::new(
+            "colored file icons",
+            builder(SettingsAction::AppearancePageToggle(
+                AppearancePageAction::ToggleColoredFileIcons,
+            )),
+            context,
+            flags::COLORED_FILE_ICONS_CONTEXT_FLAG,
+        )
+        .is_supported_on_current_platform(
+            CodeSettings::as_ref(app)
+                .colored_file_icons
+                .is_supported_on_current_platform(),
+        ),
+    );
+
+    toggle_binding_pairs.push(
+        ToggleSettingActionPair::new(
+            "alternating block backgrounds",
+            builder(SettingsAction::AppearancePageToggle(
+                AppearancePageAction::ToggleAlternateBlockBackgrounds,
+            )),
+            context,
+            flags::ALTERNATE_BLOCK_BACKGROUNDS_CONTEXT_FLAG,
+        )
+        .is_supported_on_current_platform(
+            BlockListSettings::as_ref(app)
+                .alternate_block_backgrounds
+                .is_supported_on_current_platform(),
+        ),
+    );
+
     toggle_binding_pairs.push(ToggleSettingActionPair::new(
         "dim inactive panes",
         builder(SettingsAction::AppearancePageToggle(
@@ -272,6 +305,15 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         )),
         context,
         flags::LEFT_PANEL_VISIBILITY_ACROSS_TABS_FLAG,
+    ));
+
+    toggle_binding_pairs.push(ToggleSettingActionPair::new(
+        "notes in tools panel",
+        builder(SettingsAction::AppearancePageToggle(
+            AppearancePageAction::ToggleToolsPanelNotes,
+        )),
+        context,
+        flags::SHOW_NOTES,
     ));
 
     toggle_binding_pairs.push(ToggleSettingActionPair::new(
@@ -480,6 +522,8 @@ pub enum AppearancePageAction {
     ToggleWorkspaceDecorationVisibility,
     ToggleJumpToBottomOfBlockButton,
     ToggleShowBlockDividers,
+    ToggleAlternateBlockBackgrounds,
+    ToggleColoredFileIcons,
     ToggleCompactMode,
     ToggleCursorBlink,
     ToggleRespectSystemTheme,
@@ -502,6 +546,15 @@ pub enum AppearancePageAction {
     ToggleToolsPanelGlobalSearch,
     ToggleToolsPanelWarpDrive,
     ToggleToolsPanelConversationHistory,
+    /// Move a tools panel button one place up or down (by `ToolPanelView::stable_id`).
+    MoveToolsPanelItem {
+        id: &'static str,
+        up: bool,
+    },
+    ResetToolsPanelOrder,
+    ToggleToolsPanelGitGraph,
+    ToggleToolsPanelWorktrees,
+    ToggleToolsPanelNotes,
     SetEnforceMinimumContrast(EnforceMinimumContrast),
     OpenUrl(String),
     ToggleFocusPaneOnHover,
@@ -620,6 +673,14 @@ impl TypedActionView for AppearanceSettingsPageView {
             ToggleWorkspaceDecorationVisibility => self.toggle_workspace_decoration_visiblity(ctx),
             ToggleJumpToBottomOfBlockButton => self.toggle_jump_to_bottom_of_block_button(ctx),
             ToggleShowBlockDividers => self.toggle_show_block_dividers(ctx),
+            ToggleAlternateBlockBackgrounds => self.toggle_alternate_block_backgrounds(ctx),
+            ToggleColoredFileIcons => {
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.colored_file_icons.toggle_and_save_value(ctx));
+                });
+                // The Appearance page does not subscribe to CodeSettings.
+                ctx.notify();
+            }
             ToggleCompactMode => self.toggle_compact_mode(ctx),
             ToggleCursorBlink => self.toggle_cursor_blink(ctx),
             ToggleOpenWindowsAtCustomSize => self.toggle_open_windows_at_custom_size(ctx),
@@ -642,10 +703,36 @@ impl TypedActionView for AppearanceSettingsPageView {
                 });
                 ctx.notify();
             }
+            ToggleToolsPanelNotes => {
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_notes.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
             ToggleToolsPanelWarpDrive => {
                 WarpDriveSettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.enable_warp_drive.toggle_and_save_value(ctx));
                 });
+                ctx.notify();
+            }
+            MoveToolsPanelItem { id, up } => {
+                super::tools_panel_widget::move_item(id, *up, ctx);
+                ctx.notify();
+            }
+            ToggleToolsPanelGitGraph => {
+                crate::settings::GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_git_graph.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            ToggleToolsPanelWorktrees => {
+                crate::settings::GitSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_worktrees.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            ResetToolsPanelOrder => {
+                super::tools_panel_widget::reset_order(ctx);
                 ctx.notify();
             }
             ToggleToolsPanelConversationHistory => {
@@ -1419,17 +1506,10 @@ impl AppearanceSettingsPageView {
         // Each toggle is gated only on compile-time / feature-flag availability
         // of the corresponding tab (not on transient login/AI state), so the
         // section stays stable regardless of when the page is built.
-        let mut tools_panel_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![];
-        if cfg!(feature = "local_fs") {
-            tools_panel_widgets.push(Box::new(ToolsPanelProjectExplorerWidget::default()));
-        }
-        if FeatureFlag::AgentViewConversationListView.is_enabled() {
-            tools_panel_widgets.push(Box::new(ToolsPanelConversationHistoryWidget::default()));
-        }
-        if cfg!(feature = "local_fs") && FeatureFlag::GlobalSearch.is_enabled() {
-            tools_panel_widgets.push(Box::new(ToolsPanelGlobalSearchWidget::default()));
-        }
-        tools_panel_widgets.push(Box::new(ToolsPanelWarpDriveWidget::default()));
+        let mut tools_panel_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![Box::new(
+            super::tools_panel_widget::ToolsPanelListWidget::default(),
+        )];
+        tools_panel_widgets.push(Box::new(ColoredFileIconsWidget::default()));
         if !tools_panel_widgets.is_empty() {
             categories.push(Category::new("Tools panel", tools_panel_widgets));
         }
@@ -1460,6 +1540,7 @@ impl AppearanceSettingsPageView {
         if FeatureFlag::MinimalistUI.is_enabled() {
             block_settings_widgets.push(Box::new(ShowBlockDividersWidget::default()));
         }
+        block_settings_widgets.push(Box::new(AlternateBlockBackgroundsWidget::default()));
         categories.push(Category::new("Blocks", block_settings_widgets));
 
         let font_settings = FontSettings::as_ref(ctx);
@@ -2276,6 +2357,16 @@ impl AppearanceSettingsPageView {
                 block_list_settings
                     .show_block_dividers
                     .set_value(new_value, ctx)
+            );
+        });
+    }
+
+    pub fn toggle_alternate_block_backgrounds(&mut self, ctx: &mut ViewContext<Self>) {
+        BlockListSettings::handle(ctx).update(ctx, |settings, ctx| {
+            report_if_error!(
+                settings
+                    .alternate_block_backgrounds
+                    .toggle_and_save_value(ctx)
             );
         });
     }
@@ -3567,163 +3658,6 @@ impl SettingsWidget for ToolsPanelStateScopeWidget {
 /// chip and points at the same backing setting so Settings and onboarding stay
 /// in sync; toggling live-updates the tools panel via `Workspace`'s settings
 /// subscriptions.
-#[derive(Default)]
-struct ToolsPanelProjectExplorerWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for ToolsPanelProjectExplorerWidget {
-    type View = AppearanceSettingsPageView;
-
-    fn search_terms(&self) -> &str {
-        "tools panel tabs file explorer project explorer file tree left panel visibility"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        render_body_item::<AppearancePageAction>(
-            "Project explorer".to_string(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*CodeSettings::as_ref(app).show_project_explorer)
-                .build()
-                .on_click(|evt_ctx, _app, _v2f| {
-                    evt_ctx.dispatch_typed_action(
-                        AppearancePageAction::ToggleToolsPanelProjectExplorer,
-                    );
-                })
-                .finish(),
-            Some("Show the project explorer / file tree tab in the tools panel.".to_string()),
-        )
-    }
-}
-
-#[derive(Default)]
-struct ToolsPanelConversationHistoryWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for ToolsPanelConversationHistoryWidget {
-    type View = AppearanceSettingsPageView;
-
-    fn search_terms(&self) -> &str {
-        "tools panel tabs conversation history agent conversations left panel visibility"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        render_body_item::<AppearancePageAction>(
-            "Agent conversations".to_string(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*AISettings::as_ref(app).show_conversation_history)
-                .build()
-                .on_click(|evt_ctx, _app, _v2f| {
-                    evt_ctx.dispatch_typed_action(
-                        AppearancePageAction::ToggleToolsPanelConversationHistory,
-                    );
-                })
-                .finish(),
-            Some("Show the agent conversation history tab in the tools panel.".to_string()),
-        )
-    }
-}
-
-#[derive(Default)]
-struct ToolsPanelGlobalSearchWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for ToolsPanelGlobalSearchWidget {
-    type View = AppearanceSettingsPageView;
-
-    fn search_terms(&self) -> &str {
-        "tools panel tabs global file search left panel visibility"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        render_body_item::<AppearancePageAction>(
-            "Global search".to_string(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*CodeSettings::as_ref(app).show_global_search)
-                .build()
-                .on_click(|evt_ctx, _app, _v2f| {
-                    evt_ctx
-                        .dispatch_typed_action(AppearancePageAction::ToggleToolsPanelGlobalSearch);
-                })
-                .finish(),
-            Some("Show the global file search tab in the tools panel.".to_string()),
-        )
-    }
-}
-
-#[derive(Default)]
-struct ToolsPanelWarpDriveWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for ToolsPanelWarpDriveWidget {
-    type View = AppearanceSettingsPageView;
-
-    fn search_terms(&self) -> &str {
-        "tools panel tabs warp drive left panel visibility"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        render_body_item::<AppearancePageAction>(
-            "Warp Drive".to_string(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*WarpDriveSettings::as_ref(app).enable_warp_drive)
-                .build()
-                .on_click(|evt_ctx, _app, _v2f| {
-                    evt_ctx.dispatch_typed_action(AppearancePageAction::ToggleToolsPanelWarpDrive);
-                })
-                .finish(),
-            Some("Show the Warp Drive tab in the tools panel.".to_string()),
-        )
-    }
-}
-
 struct InputTypeWidget {
     radio_buttons_states: Vec<MouseStateHandle>,
 }
@@ -4132,6 +4066,95 @@ impl SettingsWidget for ShowBlockDividersWidget {
                 })
                 .finish(),
             None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct ColoredFileIconsWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for ColoredFileIconsWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "colored file folder icons material icon theme project explorer"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<AppearancePageAction>(
+            "Colored file icons".to_string(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*CodeSettings::as_ref(app).colored_file_icons)
+                .build()
+                .on_click(|evt_ctx, _app, _v2f| {
+                    evt_ctx.dispatch_typed_action(AppearancePageAction::ToggleColoredFileIcons);
+                })
+                .finish(),
+            Some(
+                "Type-specific colored icons for files and folders (Material Icon Theme)."
+                    .to_string(),
+            ),
+        )
+    }
+}
+
+#[derive(Default)]
+struct AlternateBlockBackgroundsWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for AlternateBlockBackgroundsWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "alternate alternating block background tint stripe zebra"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let enabled = BlockListSettings::as_ref(app)
+            .alternate_block_backgrounds
+            .value();
+        render_body_item::<AppearancePageAction>(
+            "Alternate block backgrounds".into(),
+            None,
+            LocalOnlyIconState::for_setting(
+                AlternateBlockBackgrounds::storage_key(),
+                AlternateBlockBackgrounds::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*enabled)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(
+                        AppearancePageAction::ToggleAlternateBlockBackgrounds,
+                    );
+                })
+                .finish(),
+            Some("Gives every other block a subtle background so each one's start and end stand out.".into()),
         )
     }
 }

@@ -62,8 +62,8 @@ impl NotificationSourceAgent {
 }
 
 /// Identifies the conversation or session a notification belongs to.
-/// Used for de-duplication (replacing stale notifications on update)
-/// and cleanup (removing notifications when the source closes).
+/// Used for de-duplication (replacing stale notifications on update, or for CLI sessions marking
+/// them read and keeping them as history) and cleanup when the source closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NotificationOrigin {
     Conversation(AIConversationId),
@@ -135,13 +135,39 @@ pub struct NotificationItems {
     items: Vec<NotificationItem>,
 }
 
+/// How many notifications the mailbox keeps; the oldest go first.
+const MAX_NOTIFICATIONS: usize = 200;
+
 impl NotificationItems {
-    /// Push a notification items into the mailbox list
-    /// (deleting older notifications if we've exceeded the max list size).
+    /// Pushes a notification to the top of the mailbox list (dropping the oldest past
+    /// [`MAX_NOTIFICATIONS`]).
+    ///
+    /// A conversation's newer notification replaces its older one. A CLI agent session's
+    /// notifications are kept as its history (each turn's "completed" or "needs attention"), with
+    /// the older ones marked read: the new one is what needs attention now.
     pub(crate) fn push(&mut self, item: NotificationItem) {
-        self.remove_by_origin(item.origin);
+        match item.origin {
+            NotificationOrigin::Conversation(_) => {
+                self.remove_by_origin(item.origin);
+            }
+            NotificationOrigin::CLISession(_) => {
+                self.mark_origin_read(item.origin);
+            }
+        }
         self.items.insert(0, item);
-        self.items.truncate(100);
+        self.items.truncate(MAX_NOTIFICATIONS);
+    }
+
+    /// Marks every notification from `origin` as read, keeping them. Returns true if any were
+    /// unread.
+    pub(crate) fn mark_origin_read(&mut self, origin: NotificationOrigin) -> bool {
+        let mut any_changed = false;
+        for item in &mut self.items {
+            if item.origin == origin {
+                any_changed |= item.mark_as_read();
+            }
+        }
+        any_changed
     }
 
     pub(crate) fn remove_by_origin(&mut self, key: NotificationOrigin) -> bool {

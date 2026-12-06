@@ -54,6 +54,28 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.show_project_explorer",
         description: "Whether the project explorer is shown in the tools panel.",
     },
+    // Colored Material Icon Theme icons for files and folders, wherever files are listed.
+    colored_file_icons: ColoredFileIcons {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "appearance.icons.colored_file_icons",
+        description: "Whether files and folders use colored, type-specific icons.",
+    },
+    // Faint colored bands behind each indentation level in code editors and diffs.
+    rainbow_indent: RainbowIndent {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.rainbow_indent",
+        description: "Whether code editors tint each indentation level in a different color.",
+    },
     // Controls whether global file search appears in the tools panel.
     show_global_search: ShowGlobalSearch {
         type: bool,
@@ -64,6 +86,30 @@ define_settings_group!(CodeSettings, settings: [
         private: false,
         toml_path: "code.editor.show_global_search",
         description: "Whether global file search is shown in the tools panel.",
+    },
+    // The order of the tools panel's buttons, as stable panel ids (see
+    // `ToolPanelView::stable_id`). Empty = the default order; panels missing from the list follow
+    // the listed ones in their default order.
+    tools_panel_order: ToolsPanelOrder {
+        type: Vec<String>,
+        default: vec![],
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "appearance.tools_panel.order",
+        description: "The order of the tools panel's buttons, as panel ids (project_explorer, conversations, global_search, warp_drive, ...).",
+    },
+    // Controls whether the Notes daily todo list appears in the tools panel.
+    show_notes: ShowNotes {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "appearance.tools_panel.show_notes",
+        description: "Whether the Notes todo list is shown in the tools panel.",
     },
     // Controls whether hidden files (dotfiles) are shown in the project explorer.
     show_hidden_files: ShowHiddenFiles {
