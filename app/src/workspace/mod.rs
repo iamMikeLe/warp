@@ -69,11 +69,27 @@ use crate::workspace::view::{
     LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME, LEFT_PANEL_WARP_DRIVE_BINDING_NAME,
     NEW_AGENT_TAB_BINDING_NAME, NEW_AMBIENT_AGENT_TAB_BINDING_NAME, NEW_FILE_BINDING_NAME,
     NEW_TAB_BINDING_NAME, NEW_TERMINAL_TAB_BINDING_NAME, NEW_WINDOW_BINDING_NAME,
-    OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
-    TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME, TOGGLE_PROJECT_EXPLORER_BINDING_NAME,
-    TOGGLE_RIGHT_PANEL_BINDING_NAME, TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME,
-    TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME, TOGGLE_WARP_DRIVE_BINDING_NAME,
+    OPEN_GLOBAL_SEARCH_BINDING_NAME, OPEN_TERMINAL_IN_CURRENT_TAB_BINDING_NAME,
+    TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME, TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME,
+    TOGGLE_PROJECT_EXPLORER_BINDING_NAME, TOGGLE_RIGHT_PANEL_BINDING_NAME,
+    TOGGLE_TAB_CONFIGS_MENU_BINDING_NAME, TOGGLE_VERTICAL_TABS_PANEL_BINDING_NAME,
+    TOGGLE_WARP_DRIVE_BINDING_NAME,
 };
+
+/// Opens a terminal in the current tab, like the toolbox's terminal button. Cmd+T opens a new
+/// tab; adding Option opens the terminal in this tab instead. No default elsewhere: Ctrl+Alt+T
+/// reopens a closed session and Ctrl+Alt+Shift+T opens tab configs.
+pub(crate) fn open_terminal_in_current_tab_binding() -> EditableBinding {
+    use warpui::keymap::macros::*;
+    EditableBinding::new(
+        OPEN_TERMINAL_IN_CURRENT_TAB_BINDING_NAME,
+        "Open a terminal in this tab",
+        WorkspaceAction::OpenTerminalInCurrentTab,
+    )
+    .with_context_predicate(id!("Workspace") & !id!("Workspace_PaneDragging"))
+    .with_mac_key_binding("cmd-alt-t")
+    .with_enabled(|| ContextFlag::CreateNewSession.is_enabled())
+}
 
 pub fn init(app: &mut AppContext) {
     app.add_singleton_model(|_| WorkspaceRegistry::new());
@@ -743,6 +759,7 @@ pub fn init(app: &mut AppContext) {
         .with_context_predicate(id!("Workspace") & !id!("Workspace_PaneDragging"))
         .with_custom_action(CustomAction::NewTab)
         .with_enabled(|| ContextFlag::CreateNewSession.is_enabled()),
+        open_terminal_in_current_tab_binding(),
         EditableBinding::new(
             NEW_TERMINAL_TAB_BINDING_NAME,
             BindingDescription::new("New Terminal Tab"),

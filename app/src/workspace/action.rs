@@ -246,6 +246,8 @@ pub enum WorkspaceAction {
     /// Unpins the active tab's group.
     UnpinActiveTabGroup,
     AddDefaultTab,
+    /// Opens a terminal at the right edge of the current tab (the toolbox's terminal button).
+    OpenTerminalInCurrentTab,
     AddTerminalTab {
         hide_homepage: bool,
     },
@@ -995,6 +997,7 @@ impl WorkspaceAction {
             | ToggleTabColor { .. }
             | ToggleTabGroupColor { .. }
             | AddDefaultTab
+            | OpenTerminalInCurrentTab
             | AddTerminalTab { .. }
             | AddTabWithShell { .. }
             | AddGetStartedTab

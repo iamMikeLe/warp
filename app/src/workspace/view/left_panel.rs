@@ -72,8 +72,8 @@ use crate::workspace::view::{
     LEFT_PANEL_AGENT_CONVERSATIONS_BINDING_NAME, LEFT_PANEL_GIT_GRAPH_BINDING_NAME,
     LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME, LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME,
     LEFT_PANEL_WARP_DRIVE_BINDING_NAME, OPEN_GLOBAL_SEARCH_BINDING_NAME,
-    TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME, TOGGLE_PROJECT_EXPLORER_BINDING_NAME,
-    TOGGLE_WARP_DRIVE_BINDING_NAME,
+    OPEN_TERMINAL_IN_CURRENT_TAB_BINDING_NAME, TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
+    TOGGLE_PROJECT_EXPLORER_BINDING_NAME, TOGGLE_WARP_DRIVE_BINDING_NAME,
 };
 use crate::workspaces::user_workspaces::UserWorkspaces;
 
@@ -1616,7 +1616,10 @@ impl View for LeftPanelView {
                 tooltip_text: "Open a terminal in this tab".to_string(),
                 action: LeftPanelAction::OpenTerminal,
                 render_with_active_state: false,
-                tooltip_keybinding: None,
+                tooltip_keybinding: keybinding_name_to_display_string(
+                    OPEN_TERMINAL_IN_CURRENT_TAB_BINDING_NAME,
+                    app,
+                ),
                 tooltip_keybinding_names: Vec::new(),
             },
             self.toolbelt_mouse_state(&LeftPanelAction::OpenTerminal),
