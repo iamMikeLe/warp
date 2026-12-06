@@ -439,3 +439,68 @@ fn in_progress_resume_clears_stale_notification_and_adds_none() {
         });
     });
 }
+
+/// The issue's case: a Claude Code session finishes two turns. Each "completed" stays in the
+/// mailbox; replying (the agent resuming) or the session ending marks them read rather than
+/// deleting them.
+#[test]
+fn cli_session_notifications_stay_as_history() {
+    use crate::terminal::CLIAgent;
+    use crate::terminal::cli_agent_sessions::{
+        CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModelEvent,
+    };
+
+    App::test((), |mut app| async move {
+        let _guard = FeatureFlag::HOANotifications.override_enabled(true);
+        let (_history, notifications) = setup_app(&mut app);
+        // Notifications look up their terminal's window and branch through it.
+        app.add_singleton_model(|_| crate::workspace::WorkspaceRegistry::new());
+        let sessions = CLIAgentSessionsModel::handle(&app);
+        let terminal_view_id = EntityId::new();
+        let emit = |app: &mut App, event: CLIAgentSessionsModelEvent| {
+            sessions.update(app, |_, ctx| ctx.emit(event));
+        };
+        let status = |status: CLIAgentSessionStatus| CLIAgentSessionsModelEvent::StatusChanged {
+            terminal_view_id,
+            agent: CLIAgent::Claude,
+            status,
+            is_prompt_submit: false,
+            session_context: Box::new(CLIAgentSessionContext::default()),
+        };
+        let counts = |app: &App| {
+            notifications.read(app, |model, _| {
+                let items = model.notifications();
+                (
+                    items.filtered_count(NotificationFilter::All),
+                    items.filtered_count(NotificationFilter::Unread),
+                )
+            })
+        };
+
+        emit(&mut app, status(CLIAgentSessionStatus::Success));
+        assert_eq!(counts(&app), (1, 1), "turn 1 finished: unread");
+
+        emit(&mut app, status(CLIAgentSessionStatus::InProgress));
+        assert_eq!(counts(&app), (1, 0), "the user replied: kept, read");
+
+        emit(&mut app, status(CLIAgentSessionStatus::Success));
+        assert_eq!(counts(&app), (2, 1), "turn 2 finished: both listed");
+
+        emit(
+            &mut app,
+            CLIAgentSessionsModelEvent::Ended {
+                terminal_view_id,
+                agent: CLIAgent::Claude,
+            },
+        );
+        assert_eq!(counts(&app), (2, 0), "the session ended: history kept");
+        notifications.read(&app, |model, _| {
+            assert!(
+                model
+                    .notifications()
+                    .items_filtered(NotificationFilter::All)
+                    .all(|item| item.origin == NotificationOrigin::CLISession(terminal_view_id))
+            );
+        });
+    });
+}

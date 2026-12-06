@@ -32,6 +32,39 @@ pub struct AppState {
     pub running_mcp_servers: Vec<uuid::Uuid>,
 }
 
+impl AppState {
+    /// Whether the session has a window other than the quake mode window, which starts hidden.
+    pub fn has_normal_window(&self) -> bool {
+        self.windows.iter().any(|window| !window.quake_mode)
+    }
+
+    /// Drops the quake mode window, which is already open while the app is running.
+    pub fn without_quake_window(self) -> Self {
+        let active_window_index = self
+            .active_window_index
+            .filter(|&index| {
+                self.windows
+                    .get(index)
+                    .is_some_and(|window| !window.quake_mode)
+            })
+            .map(|index| {
+                self.windows[..index]
+                    .iter()
+                    .filter(|window| !window.quake_mode)
+                    .count()
+            });
+        Self {
+            windows: self
+                .windows
+                .into_iter()
+                .filter(|window| !window.quake_mode)
+                .collect(),
+            active_window_index,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PaneUuid(pub Vec<u8>);
 
@@ -130,6 +163,8 @@ pub struct BranchSnapshot {
 pub struct LeafSnapshot {
     pub is_focused: bool,
     pub custom_vertical_tabs_title: Option<String>,
+    /// The user's note on this pane, shown in the vertical tabs panel.
+    pub note: Option<String>,
     pub contents: LeafContents,
 }
 
@@ -314,6 +349,9 @@ pub enum LeftPanelDisplayedTab {
     GlobalSearch,
     WarpDrive,
     ConversationListView,
+    GitGraph,
+    Worktrees,
+    Notes,
 }
 
 impl From<ToolPanelView> for LeftPanelDisplayedTab {
@@ -323,6 +361,9 @@ impl From<ToolPanelView> for LeftPanelDisplayedTab {
             ToolPanelView::GlobalSearch { .. } => LeftPanelDisplayedTab::GlobalSearch,
             ToolPanelView::WarpDrive => LeftPanelDisplayedTab::WarpDrive,
             ToolPanelView::ConversationListView => LeftPanelDisplayedTab::ConversationListView,
+            ToolPanelView::GitGraph => LeftPanelDisplayedTab::GitGraph,
+            ToolPanelView::Worktrees => LeftPanelDisplayedTab::Worktrees,
+            ToolPanelView::Notes => LeftPanelDisplayedTab::Notes,
         }
     }
 }

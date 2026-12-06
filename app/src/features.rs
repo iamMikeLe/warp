@@ -421,6 +421,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::OzLaunchModal,
         #[cfg(feature = "open_warp_launch_modal")]
         FeatureFlag::OpenWarpLaunchModal,
+        #[cfg(feature = "open_directory_in_external_editor")]
+        FeatureFlag::OpenDirectoryInExternalEditor,
         #[cfg(feature = "orchestration_launch_modal")]
         FeatureFlag::OrchestrationLaunchModal,
         #[cfg(feature = "agent_cli_launch_modal")]
@@ -519,6 +521,10 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::CustomModelRouters,
         #[cfg(feature = "supergrok")]
         FeatureFlag::SuperGrok,
+        #[cfg(feature = "git_graph")]
+        FeatureFlag::GitGraph,
+        #[cfg(feature = "git_graph")]
+        FeatureFlag::GitGraphWrite,
         #[cfg(feature = "chatgpt_subscription")]
         FeatureFlag::ChatGPTSubscription,
         #[cfg(feature = "gemini_enterprise")]

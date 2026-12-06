@@ -99,3 +99,56 @@ fn remove_by_origin_returns_false_when_nothing_to_remove() {
     let removed = items.remove_by_origin(NotificationOrigin::CLISession(terminal_view_id));
     assert!(!removed);
 }
+
+/// A CLI agent session's notifications are its history: a newer one doesn't replace the older,
+/// it marks it read (the newer one is what needs attention now).
+#[test]
+fn cli_session_notifications_are_kept_as_history() {
+    let mut items = NotificationItems::default();
+    let terminal_view_id = EntityId::new();
+
+    items.push(make_cli_session_notification(terminal_view_id));
+    items.push(make_cli_session_notification(terminal_view_id));
+    assert_eq!(items.filtered_count(NotificationFilter::All), 2);
+    assert_eq!(items.filtered_count(NotificationFilter::Unread), 1);
+    let newest = items
+        .items_filtered(NotificationFilter::All)
+        .next()
+        .unwrap();
+    assert!(!newest.is_read, "the newest is the unread one");
+
+    assert!(items.mark_origin_read(NotificationOrigin::CLISession(terminal_view_id)));
+    assert_eq!(items.filtered_count(NotificationFilter::All), 2);
+    assert_eq!(items.filtered_count(NotificationFilter::Unread), 0);
+    assert!(!items.mark_origin_read(NotificationOrigin::CLISession(terminal_view_id)));
+}
+
+/// A conversation's newer notification still replaces its older one.
+#[test]
+fn conversation_notifications_are_replaced() {
+    let mut items = NotificationItems::default();
+    let conversation_id = AIConversationId::new();
+    let terminal_view_id = EntityId::new();
+
+    items.push(make_conversation_notification(
+        conversation_id,
+        terminal_view_id,
+    ));
+    items.push(make_conversation_notification(
+        conversation_id,
+        terminal_view_id,
+    ));
+    assert_eq!(items.filtered_count(NotificationFilter::All), 1);
+}
+
+#[test]
+fn the_mailbox_drops_the_oldest_past_its_limit() {
+    let mut items = NotificationItems::default();
+    for _ in 0..MAX_NOTIFICATIONS + 5 {
+        items.push(make_cli_session_notification(EntityId::new()));
+    }
+    assert_eq!(
+        items.filtered_count(NotificationFilter::All),
+        MAX_NOTIFICATIONS
+    );
+}

@@ -60,14 +60,20 @@ use crate::workspace::WorkspaceAction;
 use crate::workspace::view::conversation_list::view::{
     ConversationListView, Event as ConversationListViewEvent,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::workspace::view::git_graph::GitGraphEvent;
+use crate::workspace::view::git_graph::GitGraphView;
 use crate::workspace::view::global_search::view::{
     Event as GlobalSearchViewEvent, GlobalSearchEntryFocus, GlobalSearchView,
 };
+use crate::workspace::view::notes::NotesView;
+use crate::workspace::view::worktrees::{WorktreesEvent, WorktreesView};
 use crate::workspace::view::{
-    LEFT_PANEL_AGENT_CONVERSATIONS_BINDING_NAME, LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME,
-    LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME, LEFT_PANEL_WARP_DRIVE_BINDING_NAME,
-    OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
-    TOGGLE_PROJECT_EXPLORER_BINDING_NAME, TOGGLE_WARP_DRIVE_BINDING_NAME,
+    LEFT_PANEL_AGENT_CONVERSATIONS_BINDING_NAME, LEFT_PANEL_GIT_GRAPH_BINDING_NAME,
+    LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME, LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME,
+    LEFT_PANEL_WARP_DRIVE_BINDING_NAME, OPEN_GLOBAL_SEARCH_BINDING_NAME,
+    TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME, TOGGLE_PROJECT_EXPLORER_BINDING_NAME,
+    TOGGLE_WARP_DRIVE_BINDING_NAME,
 };
 use crate::workspaces::user_workspaces::UserWorkspaces;
 
@@ -77,6 +83,9 @@ struct MouseStateHandles {
     conversation_list_view_button: MouseStateHandle,
     global_search_button: MouseStateHandle,
     warp_drive_button: MouseStateHandle,
+    git_graph_button: MouseStateHandle,
+    worktrees_button: MouseStateHandle,
+    notes_button: MouseStateHandle,
     open_terminal_button: MouseStateHandle,
     sign_in_button: MouseStateHandle,
 }
@@ -89,6 +98,9 @@ pub enum LeftPanelAction {
     },
     WarpDrive,
     ConversationListView,
+    GitGraph,
+    Worktrees,
+    Notes,
     /// Open a new terminal at the right edge of the current tab (e.g. after closing the last one).
     OpenTerminal,
     SignIn,
@@ -104,9 +116,11 @@ pub(crate) enum ToolPanelAvailability {
 impl ToolPanelView {
     fn availability(self, app: &AppContext) -> ToolPanelAvailability {
         match self {
-            ToolPanelView::ProjectExplorer | ToolPanelView::GlobalSearch { .. } => {
-                ToolPanelAvailability::Available
-            }
+            ToolPanelView::ProjectExplorer
+            | ToolPanelView::GlobalSearch { .. }
+            | ToolPanelView::GitGraph
+            | ToolPanelView::Worktrees
+            | ToolPanelView::Notes => ToolPanelAvailability::Available,
             ToolPanelView::WarpDrive => {
                 if WarpDriveSettings::is_warp_drive_available(app) {
                     ToolPanelAvailability::Available
@@ -147,6 +161,17 @@ pub enum LeftPanelEvent {
         conversation_title: String,
         terminal_view_id: Option<warpui::EntityId>,
     },
+    /// The Git Graph requests opening a commit's changes to a file in a read-only diff pane in the main area.
+    #[cfg(not(target_family = "wasm"))]
+    OpenCommitFileDiff {
+        repo_relative_path: String,
+        short_hash: String,
+        base_content: String,
+        hunks: Vec<crate::code_review::diff_state::DiffHunk>,
+        preview: crate::code::commit_diff_view::DiffPreview,
+    },
+    /// The Worktrees panel asks to open a terminal tab in a worktree.
+    OpenDirectoryInNewTab(std::path::PathBuf),
     SignInRequested,
     /// Open a new terminal at the right edge of the current tab.
     OpenTerminalInTab,
@@ -158,6 +183,35 @@ pub enum ToolPanelView {
     GlobalSearch { entry_focus: GlobalSearchEntryFocus },
     WarpDrive,
     ConversationListView,
+    GitGraph,
+    Worktrees,
+    Notes,
+}
+
+impl ToolPanelView {
+    /// The id under which this panel's position is saved in the tools panel order setting.
+    pub fn stable_id(&self) -> &'static str {
+        match self {
+            ToolPanelView::ProjectExplorer => "project_explorer",
+            ToolPanelView::GlobalSearch { .. } => "global_search",
+            ToolPanelView::WarpDrive => "warp_drive",
+            ToolPanelView::ConversationListView => "conversations",
+            ToolPanelView::GitGraph => "git_graph",
+            ToolPanelView::Worktrees => "worktrees",
+            ToolPanelView::Notes => "notes",
+        }
+    }
+}
+
+/// Orders `items` by where their ids appear in `saved`; items not listed keep their relative
+/// order after the listed ones.
+pub fn sort_by_saved_order<T>(items: &mut [T], id: impl Fn(&T) -> &str, saved: &[String]) {
+    items.sort_by_key(|item| {
+        saved
+            .iter()
+            .position(|saved_id| saved_id == id(item))
+            .unwrap_or(usize::MAX)
+    });
 }
 
 /// Encapsulates the active view state to enforce that all mutations go through
@@ -197,6 +251,10 @@ mod active_view_state {
             left_panel.on_conversation_list_view_visibility_changed(true, ctx);
         }
 
+        if (previous == ToolPanelView::Worktrees) != (new_view == ToolPanelView::Worktrees) {
+            left_panel.update_worktrees_activity(ctx);
+        }
+
         left_panel.update_active_file_tree_subscription_state(ctx);
     }
 }
@@ -225,6 +283,9 @@ pub struct LeftPanelView {
     close_button_mouse_state: MouseStateHandle,
     warp_drive_view: ViewHandle<DrivePanel>,
     conversation_list_view: ViewHandle<ConversationListView>,
+    git_graph_view: ViewHandle<GitGraphView>,
+    worktrees_view: ViewHandle<WorktreesView>,
+    notes_view: ViewHandle<NotesView>,
     active_view: active_view_state::ActiveViewState,
     toolbelt_buttons: Vec<ToolbeltButtonConfig>,
     active_pane_group: Option<WeakViewHandle<PaneGroup>>,
@@ -251,6 +312,12 @@ fn toolbelt_tooltip_keybinding(binding_names: &[&'static str], app: &AppContext)
 }
 
 impl LeftPanelView {
+    /// The Git Graph view handle. Exposed for integration tests.
+    #[cfg(feature = "integration_tests")]
+    pub(crate) fn git_graph_view(&self) -> ViewHandle<GitGraphView> {
+        self.git_graph_view.clone()
+    }
+
     pub(crate) fn active_view_availability(&self, app: &AppContext) -> ToolPanelAvailability {
         self.active_view.get().availability(app)
     }
@@ -277,11 +344,18 @@ impl LeftPanelView {
             (
                 ToolPanelView::ProjectExplorer
                 | ToolPanelView::GlobalSearch { .. }
+                | ToolPanelView::GitGraph
+                | ToolPanelView::Worktrees
+                | ToolPanelView::Notes
                 | ToolPanelView::WarpDrive,
                 ToolPanelAvailability::RequiresAi,
             )
             | (
-                ToolPanelView::ProjectExplorer | ToolPanelView::GlobalSearch { .. },
+                ToolPanelView::ProjectExplorer
+                | ToolPanelView::GlobalSearch { .. }
+                | ToolPanelView::GitGraph
+                | ToolPanelView::Worktrees
+                | ToolPanelView::Notes,
                 ToolPanelAvailability::RequiresAccount,
             )
             | (_, ToolPanelAvailability::Available) => {
@@ -342,6 +416,7 @@ impl LeftPanelView {
 
         Align::new(Container::new(content).with_uniform_padding(24.).finish()).finish()
     }
+
     pub fn new(
         working_directories_model: ModelHandle<WorkingDirectoriesModel>,
         views: Vec<ToolPanelView>,
@@ -360,6 +435,34 @@ impl LeftPanelView {
         };
         let warp_drive_view = ctx.add_typed_action_view(DrivePanel::new);
         let conversation_list_view = ctx.add_typed_action_view(ConversationListView::new);
+        let git_graph_view = ctx.add_typed_action_view(GitGraphView::new);
+        let worktrees_view = ctx.add_typed_action_view(WorktreesView::new);
+        let notes_view = ctx.add_typed_action_view(NotesView::new);
+        ctx.subscribe_to_view(&worktrees_view, |_me, _, event, ctx| match event {
+            WorktreesEvent::OpenDirectoryInNewTab(path) => {
+                ctx.emit(LeftPanelEvent::OpenDirectoryInNewTab(path.clone()));
+            }
+        });
+
+        // Clicking a changed file in the Git Graph detail area is forwarded upward so the workspace opens a read-only diff pane in the main area.
+        #[cfg(not(target_family = "wasm"))]
+        ctx.subscribe_to_view(&git_graph_view, |_me, _, event, ctx| match event {
+            GitGraphEvent::OpenCommitFileDiff {
+                repo_relative_path,
+                short_hash,
+                base_content,
+                hunks,
+                preview,
+            } => {
+                ctx.emit(LeftPanelEvent::OpenCommitFileDiff {
+                    repo_relative_path: repo_relative_path.clone(),
+                    short_hash: short_hash.clone(),
+                    base_content: base_content.clone(),
+                    hunks: hunks.clone(),
+                    preview: preview.clone(),
+                });
+            }
+        });
 
         ctx.subscribe_to_view(&warp_drive_view, |_me, _, event, ctx| {
             ctx.emit(LeftPanelEvent::WarpDrive(event.clone()));
@@ -467,6 +570,46 @@ impl LeftPanelView {
                 });
                 ctx.notify();
             }
+
+            // The Git Graph tracks the *focused* pane's directory, not the most
+            // recently added one: within one tab, clicking between split panes
+            // (or CDing the focused pane) moves the graph to that pane's repo.
+            // We anchor on `focused_dir` (the pane's repo root, or its working
+            // directory when it isn't inside a repo) rather than `focused_repo`,
+            // so focusing a non-repo dir still scans it for nested repos and
+            // surfaces them — a dir with no git anywhere then shows the "not a
+            // repository" placeholder. `focused_dir` is `None` only when the
+            // focused pane has no directory at all (e.g. no terminal); that
+            // leaves the current graph in place rather than blanking it.
+            if let WorkingDirectoriesEvent::FocusedRepoChanged {
+                pane_group_id,
+                focused_dir,
+                ..
+            } = event
+            {
+                let Some(active_pane_group) = &me.active_pane_group else {
+                    return;
+                };
+                let Some(active_pane_group) = active_pane_group.upgrade(ctx) else {
+                    return;
+                };
+                if active_pane_group.id() != *pane_group_id {
+                    return;
+                }
+                let Some(git_graph_dir) = focused_dir
+                    .as_ref()
+                    .and_then(|dir| dir.to_local_path().map(|p| p.to_path_buf()))
+                else {
+                    return;
+                };
+                me.worktrees_view.update(ctx, |view, ctx| {
+                    view.set_working_directory(Some(git_graph_dir.clone()), ctx);
+                });
+                let git_graph_view = me.git_graph_view.clone();
+                git_graph_view.update(ctx, |view, ctx| {
+                    view.set_working_directory(Some(git_graph_dir), ctx);
+                });
+            }
         });
 
         let mut view = Self {
@@ -475,6 +618,9 @@ impl LeftPanelView {
             close_button_mouse_state: Default::default(),
             warp_drive_view,
             conversation_list_view,
+            git_graph_view,
+            worktrees_view,
+            notes_view,
             active_view: active_view_state::new(active_view),
             toolbelt_buttons,
             active_pane_group: None,
@@ -617,6 +763,54 @@ impl LeftPanelView {
                     tooltip_keybinding_names,
                 }
             }
+            ToolPanelView::GitGraph => {
+                let tooltip_keybinding_names = vec![LEFT_PANEL_GIT_GRAPH_BINDING_NAME];
+
+                ToolbeltButtonConfig {
+                    icon: Icon::GitBranch,
+                    active_icon: None,
+                    tooltip_text: "Git Graph".to_string(),
+                    action: LeftPanelAction::GitGraph,
+                    render_with_active_state: false,
+                    tooltip_keybinding: toolbelt_tooltip_keybinding(&tooltip_keybinding_names, ctx),
+                    tooltip_keybinding_names,
+                }
+            }
+            ToolPanelView::Worktrees => ToolbeltButtonConfig {
+                icon: Icon::Dataflow,
+                active_icon: None,
+                tooltip_text: "Worktrees".to_string(),
+                action: LeftPanelAction::Worktrees,
+                render_with_active_state: false,
+                tooltip_keybinding: None,
+                tooltip_keybinding_names: Vec::new(),
+            },
+            ToolPanelView::Notes => ToolbeltButtonConfig {
+                icon: Icon::CalendarCheck,
+                active_icon: None,
+                tooltip_text: "Notes".to_string(),
+                action: LeftPanelAction::Notes,
+                render_with_active_state: false,
+                tooltip_keybinding: None,
+                tooltip_keybinding_names: Vec::new(),
+            },
+        }
+    }
+
+    /// Returns the hover/click state for a toolbelt button. Looked up by action rather
+    /// than by position, so the right state follows each button when some tabs are hidden.
+    fn toolbelt_mouse_state(&self, action: &LeftPanelAction) -> MouseStateHandle {
+        let handles = &self.mouse_state_handles;
+        match action {
+            LeftPanelAction::ProjectExplorer => handles.project_explorer_button.clone(),
+            LeftPanelAction::GlobalSearch { .. } => handles.global_search_button.clone(),
+            LeftPanelAction::WarpDrive => handles.warp_drive_button.clone(),
+            LeftPanelAction::ConversationListView => handles.conversation_list_view_button.clone(),
+            LeftPanelAction::GitGraph => handles.git_graph_button.clone(),
+            LeftPanelAction::Worktrees => handles.worktrees_button.clone(),
+            LeftPanelAction::Notes => handles.notes_button.clone(),
+            LeftPanelAction::OpenTerminal => handles.open_terminal_button.clone(),
+            LeftPanelAction::SignIn => handles.sign_in_button.clone(),
         }
     }
 
@@ -796,6 +990,19 @@ impl LeftPanelView {
             view.set_root_directories(all_directories, view_ctx);
         });
 
+        // Seed the Git Graph with this pane group's most recent local working
+        // directory when switching to it, so it doesn't keep showing the
+        // previous group's state. Within the group, the `FocusedRepoChanged`
+        // handler then tracks whichever split pane is focused.
+        let git_graph_dir = local_paths.first().cloned();
+        self.worktrees_view.update(ctx, |view, ctx| {
+            view.set_working_directory(git_graph_dir.clone(), ctx);
+        });
+        let git_graph_view = self.git_graph_view.clone();
+        git_graph_view.update(ctx, |view, ctx| {
+            view.set_working_directory(git_graph_dir, ctx);
+        });
+
         let local_directories = deduplicate_by_directory_name(local_paths);
         let active_file_model = pane_group.as_ref(ctx).active_file_model().clone();
 
@@ -881,6 +1088,9 @@ impl LeftPanelView {
                     view.on_left_panel_focused(ctx);
                 });
             }
+            ToolPanelView::GitGraph => ctx.focus(&self.git_graph_view),
+            ToolPanelView::Worktrees => ctx.focus(&self.worktrees_view),
+            ToolPanelView::Notes => ctx.focus(&self.notes_view),
         }
     }
 
@@ -1047,6 +1257,9 @@ impl LeftPanelView {
                 LeftPanelAction::ConversationListView => {
                     self.active_view.get() == ToolPanelView::ConversationListView
                 }
+                LeftPanelAction::GitGraph => self.active_view.get() == ToolPanelView::GitGraph,
+                LeftPanelAction::Worktrees => self.active_view.get() == ToolPanelView::Worktrees,
+                LeftPanelAction::Notes => self.active_view.get() == ToolPanelView::Notes,
                 LeftPanelAction::OpenTerminal | LeftPanelAction::SignIn => false,
             };
         }
@@ -1193,17 +1406,43 @@ impl LeftPanelView {
                     send_telemetry_from_ctx!(TelemetryEvent::ConversationListViewOpened, ctx);
                 }
             }
+            LeftPanelAction::Notes => {
+                active_view_state::set(self, ToolPanelView::Notes, ctx);
+            }
             LeftPanelAction::SignIn => {
                 ctx.emit(LeftPanelEvent::SignInRequested);
             }
+            LeftPanelAction::GitGraph => {
+                active_view_state::set(self, ToolPanelView::GitGraph, ctx);
+            }
+            LeftPanelAction::Worktrees => {
+                active_view_state::set(self, ToolPanelView::Worktrees, ctx);
+            }
             LeftPanelAction::OpenTerminal => ctx.emit(LeftPanelEvent::OpenTerminalInTab),
         }
+    }
+
+    /// Lets the Worktrees panel poll only while it's the visible tab of an open panel.
+    fn update_worktrees_activity(&self, ctx: &mut ViewContext<Self>) {
+        let panel_open = self
+            .active_pane_group
+            .as_ref()
+            .and_then(|group| group.upgrade(ctx))
+            .is_some_and(|group| group.as_ref(ctx).left_panel_open);
+        self.set_worktrees_active(panel_open, ctx);
+    }
+
+    fn set_worktrees_active(&self, panel_open: bool, ctx: &mut ViewContext<Self>) {
+        let active = panel_open && self.active_view.get() == ToolPanelView::Worktrees;
+        self.worktrees_view
+            .update(ctx, |view, ctx| view.set_active(active, ctx));
     }
 
     pub fn on_left_panel_visibility_changed(&self, is_now_open: bool, ctx: &mut ViewContext<Self>) {
         if ToolPanelView::ConversationListView == self.active_view.get() {
             self.on_conversation_list_view_visibility_changed(is_now_open, ctx);
         }
+        self.set_worktrees_active(is_now_open, ctx);
 
         self.update_active_file_tree_subscription_state(ctx);
     }
@@ -1302,6 +1541,9 @@ impl View for LeftPanelView {
                 }
                 ToolPanelView::WarpDrive => ctx.focus(&self.warp_drive_view),
                 ToolPanelView::ConversationListView => ctx.focus(&self.conversation_list_view),
+                ToolPanelView::GitGraph => ctx.focus(&self.git_graph_view),
+                ToolPanelView::Worktrees => ctx.focus(&self.worktrees_view),
+                ToolPanelView::Notes => ctx.focus(&self.notes_view),
             }
         }
     }
@@ -1309,17 +1551,9 @@ impl View for LeftPanelView {
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
 
-        let mouse_state_handles = vec![
-            self.mouse_state_handles.project_explorer_button.clone(),
-            self.mouse_state_handles
-                .conversation_list_view_button
-                .clone(),
-            self.mouse_state_handles.global_search_button.clone(),
-            self.mouse_state_handles.warp_drive_button.clone(),
-        ];
-
         // A single view button is redundant, so it's only shown alongside others; the
         // open-terminal button is always there, so a tab whose terminal was closed can get one back.
+        let show_view_buttons = self.toolbelt_buttons.len() > 1;
         let open_terminal_button = Container::new(Self::render_button(
             &ToolbeltButtonConfig {
                 icon: Icon::Terminal,
@@ -1330,14 +1564,10 @@ impl View for LeftPanelView {
                 tooltip_keybinding: None,
                 tooltip_keybinding_names: Vec::new(),
             },
-            self.mouse_state_handles.open_terminal_button.clone(),
+            self.toolbelt_mouse_state(&LeftPanelAction::OpenTerminal),
             appearance,
         ))
-        .with_margin_left(if self.toolbelt_buttons.len() > 1 {
-            8.
-        } else {
-            0.
-        })
+        .with_margin_left(if show_view_buttons { 8. } else { 0. })
         .finish();
         let toolbelt_button_row = Some(
             Flex::row()
@@ -1346,10 +1576,10 @@ impl View for LeftPanelView {
                 .with_children(
                     self.toolbelt_buttons
                         .iter()
-                        .zip(&mouse_state_handles)
-                        .filter(|_| self.toolbelt_buttons.len() > 1)
-                        .map(|(button_config, mouse_state)| {
-                            Self::render_button(button_config, mouse_state.clone(), appearance)
+                        .filter(|_| show_view_buttons)
+                        .map(|button_config| {
+                            let mouse_state = self.toolbelt_mouse_state(&button_config.action);
+                            Self::render_button(button_config, mouse_state, appearance)
                         }),
                 )
                 .with_child(open_terminal_button)
@@ -1400,6 +1630,20 @@ impl View for LeftPanelView {
                     Shrinkable::new(1.0, ChildView::new(&self.conversation_list_view).finish())
                         .finish()
                 }
+                ToolPanelView::GitGraph => Shrinkable::new(
+                    1.0,
+                    Container::new(ChildView::new(&self.git_graph_view).finish())
+                        .with_padding_left(2.)
+                        .with_padding_right(2.)
+                        .finish(),
+                )
+                .finish(),
+                ToolPanelView::Worktrees => {
+                    Shrinkable::new(1.0, ChildView::new(&self.worktrees_view).finish()).finish()
+                }
+                ToolPanelView::Notes => {
+                    Shrinkable::new(1.0, ChildView::new(&self.notes_view).finish()).finish()
+                }
             }
         };
 
@@ -1447,6 +1691,9 @@ impl View for LeftPanelView {
         };
         Resizable::new(self.resizable_state_handle.clone(), panel_content)
             .with_dragbar_side(drag_side)
+            .with_dragbar_hover_color(
+                internal_colors::fg_overlay_5(Appearance::as_ref(app).theme()).into(),
+            )
             .on_resize(move |ctx, _| {
                 ctx.notify();
             })
@@ -1466,3 +1713,7 @@ fn deduplicate_by_directory_name(directories: Vec<PathBuf>) -> Vec<PathBuf> {
         .filter(|path| seen_paths.insert(path.clone()))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "left_panel_tests.rs"]
+mod tests;

@@ -107,6 +107,7 @@ pub enum GlobalSearchAction {
     FocusResultsList,
     ToggleRegexSearch,
     ToggleCaseSensitivity,
+    ToggleWholeWord,
 }
 
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -344,6 +345,8 @@ pub struct GlobalSearchView {
     regex_button: ViewHandle<ActionButton>,
     case_sensitivity_enabled: bool,
     case_sensitivity_button: ViewHandle<ActionButton>,
+    whole_word_enabled: bool,
+    whole_word_button: ViewHandle<ActionButton>,
 }
 
 impl Entity for GlobalSearchView {
@@ -500,6 +503,13 @@ impl TypedActionView for GlobalSearchView {
                 self.case_sensitivity_enabled = !self.case_sensitivity_enabled;
                 self.case_sensitivity_button.update(ctx, |button, ctx| {
                     button.set_active(self.case_sensitivity_enabled, ctx);
+                });
+                self.rerun_search_from_query(ctx, true);
+            }
+            GlobalSearchAction::ToggleWholeWord => {
+                self.whole_word_enabled = !self.whole_word_enabled;
+                self.whole_word_button.update(ctx, |button, ctx| {
+                    button.set_active(self.whole_word_enabled, ctx);
                 });
                 self.rerun_search_from_query(ctx, true);
             }
@@ -676,6 +686,16 @@ impl GlobalSearchView {
                 })
         });
 
+        let whole_word_button = ctx.add_typed_action_view(|_ctx| {
+            ActionButton::new_with_boxed_theme(String::new(), Arc::new(NakedTheme))
+                .with_icon(UiIcon::WholeWord)
+                .with_tooltip("Match Whole Word")
+                .with_size(ButtonSize::Small)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(GlobalSearchAction::ToggleWholeWord);
+                })
+        });
+
         let regex_button = ctx.add_typed_action_view(|_ctx| {
             ActionButton::new_with_boxed_theme(String::new(), Arc::new(NakedTheme))
                 .with_icon(UiIcon::Regex)
@@ -721,6 +741,8 @@ impl GlobalSearchView {
             regex_button,
             case_sensitivity_enabled: false,
             case_sensitivity_button,
+            whole_word_enabled: false,
+            whole_word_button,
         }
     }
 
@@ -924,6 +946,7 @@ impl GlobalSearchView {
                 SearchConfig {
                     use_regex: self.regex_search_enabled,
                     use_case_sensitivity: self.case_sensitivity_enabled,
+                    use_whole_word: self.whole_word_enabled,
                 },
                 model_ctx,
             );
@@ -2100,6 +2123,8 @@ impl View for GlobalSearchView {
             Container::new(ChildView::new(&self.case_sensitivity_button).finish()).finish();
 
         let regex_button = Container::new(ChildView::new(&self.regex_button).finish()).finish();
+        let whole_word_button =
+            Container::new(ChildView::new(&self.whole_word_button).finish()).finish();
 
         let mut editor_row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2115,6 +2140,7 @@ impl View for GlobalSearchView {
                 .finish(),
             );
         editor_row.add_child(case_sensitivity_button);
+        editor_row.add_child(whole_word_button);
         editor_row.add_child(regex_button);
         let editor_row = editor_row.finish();
 

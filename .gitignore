@@ -70,3 +70,7 @@ __pycache__/
 # Project notes
 .note/
 .claude/scheduled_tasks.lock
+
+# Don't include the CodeGraph index
+.codegraph/
+settings.local.json

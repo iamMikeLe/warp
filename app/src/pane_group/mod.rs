@@ -87,6 +87,7 @@ use crate::channel::{Channel, ChannelState};
 use crate::cloud_object::Space;
 use crate::code::active_file::ActiveFileModel;
 use crate::code::buffer_location::LocalOrRemotePath;
+use crate::code::commit_diff_view::CommitDiffView;
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
 use crate::code::view::{CodeView, CodeViewAction};
@@ -200,6 +201,7 @@ pub use pane::ai_document_pane::AIDocumentPane;
 pub use pane::ai_fact_pane::AIFactPane;
 pub use pane::code_diff_pane::CodeDiffPane;
 pub use pane::code_pane::CodePane;
+pub use pane::commit_diff_pane::CommitDiffPane;
 pub use pane::custom_router_editor_pane::CustomRouterEditorPane;
 pub use pane::env_var_collection_pane::EnvVarCollectionPane;
 pub use pane::environment_management_pane::EnvironmentManagementPane;
@@ -1633,6 +1635,7 @@ impl PaneGroup {
         pending_ambient_restorations: &mut Vec<(AmbientAgentTaskId, PaneId)>,
     ) -> anyhow::Result<(PaneData, InitialFocus)> {
         let custom_vertical_tabs_title = leaf.custom_vertical_tabs_title.clone();
+        let note = leaf.note.clone();
         let result = match leaf.contents {
             LeafContents::AIDocument(_) => {
                 // Defer AI document pane restoration until after terminal panes are restored.
@@ -2054,14 +2057,19 @@ impl PaneGroup {
             }
         };
 
-        if let (Ok((pane_data, _)), Some(title)) = (&result, custom_vertical_tabs_title.as_deref())
+        if let Ok((pane_data, _)) = &result
             && let PaneNode::Leaf(pane_id) = &pane_data.root
             && let Some(pane) = pane_contents.get(pane_id)
         {
             pane.as_pane()
                 .pane_configuration()
                 .update(ctx, |configuration, ctx| {
-                    configuration.set_custom_vertical_tabs_title(title, ctx);
+                    if let Some(title) = custom_vertical_tabs_title.as_deref() {
+                        configuration.set_custom_vertical_tabs_title(title, ctx);
+                    }
+                    if let Some(note) = note {
+                        configuration.set_note(note, ctx);
+                    }
                 });
         }
 
@@ -2077,6 +2085,7 @@ impl PaneGroup {
     ) -> (PaneData, InitialFocus) {
         for (placeholder_id, leaf) in deferred_panes {
             let custom_vertical_tabs_title = leaf.custom_vertical_tabs_title.clone();
+            let note = leaf.note.clone();
             match leaf.contents {
                 LeafContents::AIDocument(aidocument_snapshot) => {
                     match aidocument_snapshot {
@@ -2125,14 +2134,17 @@ impl PaneGroup {
                             if result.1.focused_pane == Some(placeholder_id) {
                                 result.1.focused_pane = Some(real_id);
                             }
-                            if let Some(title) = custom_vertical_tabs_title.as_deref() {
-                                pane.as_pane().pane_configuration().update(
-                                    ctx,
-                                    |configuration, ctx| {
+                            pane.as_pane().pane_configuration().update(
+                                ctx,
+                                |configuration, ctx| {
+                                    if let Some(title) = custom_vertical_tabs_title.as_deref() {
                                         configuration.set_custom_vertical_tabs_title(title, ctx);
-                                    },
-                                );
-                            }
+                                    }
+                                    if let Some(note) = note.clone() {
+                                        configuration.set_note(note, ctx);
+                                    }
+                                },
+                            );
                             pane_contents.insert(real_id, pane);
                         }
                     }
@@ -2219,19 +2231,22 @@ impl PaneGroup {
                 {
                     snapshot.is_active = true;
                 }
-                let custom_vertical_tabs_title =
-                    self.pane_contents.get(&snapshot_pane_id).and_then(|pane| {
-                        pane.as_pane()
-                            .pane_configuration()
-                            .as_ref(app)
-                            .custom_vertical_tabs_title()
-                            .map(str::to_owned)
-                    });
+                let configuration = self
+                    .pane_contents
+                    .get(&snapshot_pane_id)
+                    .map(|pane| pane.as_pane().pane_configuration().as_ref(app));
+                let custom_vertical_tabs_title = configuration
+                    .and_then(|configuration| configuration.custom_vertical_tabs_title())
+                    .map(str::to_owned);
+                let note = configuration
+                    .and_then(|configuration| configuration.note())
+                    .map(str::to_owned);
                 PaneNodeSnapshot::Leaf(LeafSnapshot {
                     // Focus is tracked against the visible leaf, not the
                     // substituted original.
                     is_focused: *pane_id == self.focused_pane_id(app),
                     custom_vertical_tabs_title,
+                    note,
                     contents,
                 })
             }
@@ -2311,6 +2326,22 @@ impl PaneGroup {
 
     pub fn ai_document_panes(&self) -> impl Iterator<Item = PaneId> + '_ {
         self.panes_of::<AIDocumentPane>().map(|pane| pane.id())
+    }
+
+    /// The first visible commit diff pane in the current pane group (id + inner view), used
+    /// to reuse it when reopening a commit file diff: update its content in place and focus
+    /// it, rather than opening a new pane.
+    ///
+    /// Must filter out panes that have been closed via × but not yet actually removed (hidden
+    /// for close): otherwise, reopening after closing would update that closed pane and the
+    /// diff wouldn't show.
+    pub fn first_commit_diff_pane(
+        &self,
+        app: &AppContext,
+    ) -> Option<(PaneId, ViewHandle<CommitDiffView>)> {
+        self.panes_of::<CommitDiffPane>()
+            .find(|pane| !self.is_pane_hidden_for_close(pane.id()))
+            .map(|pane| (pane.id(), pane.diff_view(app)))
     }
 
     fn visible_ai_document_panes(&self, ctx: &AppContext) -> Vec<(PaneId, AIDocumentId)> {
@@ -8016,6 +8047,7 @@ impl PaneGroup {
                 event,
                 PaneConfigurationEvent::TitleUpdated
                     | PaneConfigurationEvent::VerticalTabsTitleUpdated
+                    | PaneConfigurationEvent::NoteUpdated
             ) {
                 ctx.emit(Event::PaneTitleUpdated);
             }

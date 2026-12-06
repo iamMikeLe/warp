@@ -9,9 +9,11 @@ pub mod conversation_list;
 mod crash_recovery;
 pub(crate) mod feature_intro_modal;
 pub(crate) mod free_ai_removal_modal;
+pub(crate) mod git_graph;
 pub mod global_search;
 pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
+pub(crate) mod notes;
 pub(crate) mod onboarding;
 pub(crate) mod openwarp_launch_modal;
 pub(crate) mod orchestration_launch_modal;
@@ -24,6 +26,7 @@ pub(crate) mod tests;
 mod vertical_tabs;
 #[cfg(target_family = "wasm")]
 mod wasm_view;
+pub(crate) mod worktrees;
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -149,6 +152,7 @@ use super::hoa_onboarding::{
 use super::lightbox_view::{LightboxParams, LightboxView, LightboxViewEvent};
 use super::native_modal::{NativeModal, NativeModalEvent};
 use super::one_time_modal_model::OneTimeModalEvent;
+use super::pane_note_dialog::{PaneNoteDialog, PaneNoteDialogEvent};
 use super::rewind_confirmation_dialog::{
     RewindConfirmationDialog, RewindConfirmationEvent, RewindDialogSource,
 };
@@ -302,9 +306,9 @@ use crate::pane_group::FilePane;
 use crate::pane_group::pane::ActionOrigin;
 use crate::pane_group::{
     self, AIFactPane, AnyPaneContent, ChildAgentOrigin, CodeDiffPane, CodePane, CodeReviewPanelArg,
-    CustomRouterEditorPane, Direction as PaneGroupDirection, Direction, EnvironmentManagementPane,
-    ExecutionProfileEditorPane, NetworkLogPane, NewTerminalOptions, PaneGroup, PaneId, PanesLayout,
-    TabBarHoverIndex, TerminalPaneId,
+    CommitDiffPane, CustomRouterEditorPane, Direction as PaneGroupDirection, Direction,
+    EnvironmentManagementPane, ExecutionProfileEditorPane, NetworkLogPane, NewTerminalOptions,
+    PaneGroup, PaneId, PanesLayout, TabBarHoverIndex, TerminalPaneId,
 };
 use crate::persistence::ModelEvent;
 use crate::projects::ProjectManagementModel;
@@ -351,9 +355,9 @@ use crate::settings::{
     AISettings, AISettingsChangedEvent, AccessibilitySettings, AliasExpansionSettings,
     AppEditorSettings, BlockVisibilitySettings, ChangelogSettings, CodeSettings,
     CodeSettingsChangedEvent, CtrlTabBehavior, CursorBlink, DebugSettings, DefaultSessionMode,
-    FontSettings, GPUSettings, InputModeSettings, InputSettings, MonospaceFontSize, PaneSettings,
-    PrivacySettings, SelectionSettings, Settings, SshSettings, ThemeSettings, active_theme_kind,
-    respect_system_theme,
+    FontSettings, GPUSettings, GitSettings, GitSettingsChangedEvent, InputModeSettings,
+    InputSettings, MonospaceFontSize, PaneSettings, PrivacySettings, SelectionSettings, Settings,
+    SshSettings, ThemeSettings, active_theme_kind, respect_system_theme,
 };
 use crate::settings_view::environments_page::EnvironmentsPage;
 use crate::settings_view::handoff_environment_creation_modal::{
@@ -706,6 +710,7 @@ pub(crate) const LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME: &str = "workspace:left_p
 pub(crate) const LEFT_PANEL_WARP_DRIVE_BINDING_NAME: &str = "workspace:left_panel_warp_drive";
 pub(crate) const LEFT_PANEL_AGENT_CONVERSATIONS_BINDING_NAME: &str =
     "workspace:left_panel_agent_conversations";
+pub(crate) const LEFT_PANEL_GIT_GRAPH_BINDING_NAME: &str = "workspace:left_panel_git_graph";
 
 const KEYBINDINGS_TO_CACHE: [&str; 4] = [
     ASK_AI_ASSISTANT_KEYBINDING_NAME,
@@ -1118,6 +1123,7 @@ pub struct Workspace {
     new_worktree_modal: ModalViewState<Modal<NewWorktreeModal>>,
     close_session_confirmation_dialog: ViewHandle<CloseSessionConfirmationDialog>,
     rewind_confirmation_dialog: ViewHandle<RewindConfirmationDialog>,
+    pane_note_dialog: ViewHandle<PaneNoteDialog>,
     delete_conversation_confirmation_dialog: ViewHandle<DeleteConversationConfirmationDialog>,
     resource_center_view: ViewHandle<ResourceCenterView>,
     command_search_view: ViewHandle<CommandSearchView>,
@@ -1983,6 +1989,79 @@ impl Workspace {
         );
 
         close_session_confirmation_dialog
+    }
+
+    fn build_pane_note_dialog(ctx: &mut ViewContext<Self>) -> ViewHandle<PaneNoteDialog> {
+        let pane_note_dialog = ctx.add_typed_action_view(PaneNoteDialog::new);
+        ctx.subscribe_to_view(&pane_note_dialog, |me, _, event, ctx| {
+            me.handle_pane_note_dialog_event(event, ctx);
+        });
+        pane_note_dialog
+    }
+
+    fn handle_pane_note_dialog_event(
+        &mut self,
+        event: &PaneNoteDialogEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.current_workspace_state.is_pane_note_dialog_open = false;
+        if let PaneNoteDialogEvent::Save { locator, note } = event {
+            self.set_pane_note(*locator, note.clone(), ctx);
+        }
+        self.focus_active_tab(ctx);
+        ctx.notify();
+    }
+
+    fn open_pane_note_dialog(&mut self, locator: PaneViewLocator, ctx: &mut ViewContext<Self>) {
+        let Some(pane_group_view) = self.get_pane_group_view_with_id(locator.pane_group_id) else {
+            log::warn!("Tried to edit the note of a pane in a missing pane group");
+            return;
+        };
+        let Some(note) = pane_group_view
+            .as_ref(ctx)
+            .pane_by_id(locator.pane_id)
+            .map(|pane| {
+                pane.pane_configuration()
+                    .as_ref(ctx)
+                    .note()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        else {
+            log::warn!("Tried to edit the note of a missing pane");
+            return;
+        };
+        self.pane_note_dialog.update(ctx, |dialog, ctx| {
+            dialog.open(locator, &note, ctx);
+        });
+        self.current_workspace_state.is_pane_note_dialog_open = true;
+        ctx.focus(&self.pane_note_dialog);
+        ctx.notify();
+    }
+
+    /// Sets the pane's note and saves the session; an empty `note` removes it.
+    fn set_pane_note(
+        &mut self,
+        locator: PaneViewLocator,
+        note: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(pane_group_view) = self.get_pane_group_view_with_id(locator.pane_group_id) else {
+            log::warn!("Tried to set the note of a pane in a missing pane group");
+            return;
+        };
+        pane_group_view.update(ctx, |pane_group, ctx| {
+            let Some(pane) = pane_group.pane_by_id(locator.pane_id) else {
+                log::warn!("Tried to set the note of a missing pane");
+                return;
+            };
+            pane.pane_configuration().update(ctx, |configuration, ctx| {
+                configuration.set_note(note, ctx);
+            });
+            ctx.emit(pane_group::Event::AppStateChanged);
+        });
+        ctx.dispatch_global_action("workspace:save_app", ());
+        ctx.notify();
     }
 
     fn build_rewind_confirmation_dialog(
@@ -3103,6 +3182,7 @@ impl Workspace {
 
         let close_session_confirmation_dialog = Self::build_close_session_confirmation_dialog(ctx);
         let rewind_confirmation_dialog = Self::build_rewind_confirmation_dialog(ctx);
+        let pane_note_dialog = Self::build_pane_note_dialog(ctx);
         let delete_conversation_confirmation_dialog =
             Self::build_delete_conversation_confirmation_dialog(ctx);
         let command_search_view =
@@ -3266,6 +3346,19 @@ impl Workspace {
                 event,
                 CodeSettingsChangedEvent::ShowProjectExplorer { .. }
                     | CodeSettingsChangedEvent::ShowGlobalSearch { .. }
+                    | CodeSettingsChangedEvent::ToolsPanelOrder { .. }
+                    | CodeSettingsChangedEvent::ShowNotes { .. }
+            ) {
+                me.update_left_panel_available_views(ctx);
+                ctx.notify();
+            }
+        });
+
+        ctx.subscribe_to_model(&GitSettings::handle(ctx), |me, _, event, ctx| {
+            if matches!(
+                event,
+                GitSettingsChangedEvent::ShowGitGraph { .. }
+                    | GitSettingsChangedEvent::ShowWorktrees { .. }
             ) {
                 me.update_left_panel_available_views(ctx);
                 ctx.notify();
@@ -3502,6 +3595,7 @@ impl Workspace {
             new_worktree_modal,
             close_session_confirmation_dialog,
             rewind_confirmation_dialog,
+            pane_note_dialog,
             delete_conversation_confirmation_dialog,
             resource_center_view,
             command_search_view,
@@ -3912,6 +4006,7 @@ impl Workspace {
             }
             | TabSettingsChangedEvent::VerticalTabsShowPrLink { .. }
             | TabSettingsChangedEvent::VerticalTabsShowDiffStats { .. }
+            | TabSettingsChangedEvent::VerticalTabsShowNotes { .. }
             | TabSettingsChangedEvent::HideTitleBarSearchBarInVerticalTabs { .. } => {
                 ctx.notify();
             }
@@ -4393,6 +4488,9 @@ impl Workspace {
                 },
                 LeftPanelDisplayedTab::WarpDrive => ToolPanelView::WarpDrive,
                 LeftPanelDisplayedTab::ConversationListView => ToolPanelView::ConversationListView,
+                LeftPanelDisplayedTab::GitGraph => ToolPanelView::GitGraph,
+                LeftPanelDisplayedTab::Worktrees => ToolPanelView::Worktrees,
+                LeftPanelDisplayedTab::Notes => ToolPanelView::Notes,
             };
             lp.restore_active_view_from_snapshot(active_view, ctx);
             lp.set_active_pane_group(pane_group.clone(), &self.working_directories_model, ctx);
@@ -4748,6 +4846,28 @@ impl Workspace {
         terminal_view.update(ctx, |view, ctx| {
             view.copy_shared_session_link(SharedSessionActionSource::Tab, ctx);
         });
+    }
+
+    fn open_tab_cwd_in_external_editor(&mut self, tab_index: usize, ctx: &mut ViewContext<Self>) {
+        let Some(pane_group) = self.tabs.get(tab_index).map(|tab| tab.pane_group.clone()) else {
+            return;
+        };
+        let Some(terminal_view) = pane_group.as_ref(ctx).focused_session_view(ctx) else {
+            return;
+        };
+        let Some(cwd) = terminal_view
+            .as_ref(ctx)
+            .model
+            .lock()
+            .block_list()
+            .active_block()
+            .metadata()
+            .current_working_directory()
+            .map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        crate::util::file::external_editor::open_directory_in_external_editor(cwd, ctx);
     }
 
     fn subscribe_to_shared_session_manager(ctx: &mut ViewContext<Self>) {
@@ -6777,6 +6897,9 @@ impl Workspace {
                     }
                 }
             }
+            LeftPanelEvent::OpenDirectoryInNewTab(path) => {
+                self.open_directory_in_new_tab(path.clone(), ctx);
+            }
             LeftPanelEvent::NewConversationInNewTab => {
                 self.add_terminal_tab_with_new_agent_view(ctx);
             }
@@ -6794,6 +6917,23 @@ impl Workspace {
                     ctx,
                 );
             }
+            #[cfg(not(target_family = "wasm"))]
+            LeftPanelEvent::OpenCommitFileDiff {
+                repo_relative_path,
+                short_hash,
+                base_content,
+                hunks,
+                preview,
+            } => {
+                self.open_commit_file_diff(
+                    repo_relative_path.clone(),
+                    short_hash.clone(),
+                    base_content.clone(),
+                    hunks.clone(),
+                    preview.clone(),
+                    ctx,
+                );
+            }
             LeftPanelEvent::OpenTerminalInTab => {
                 self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
                     pane_group.open_terminal_at_right_edge(ctx);
@@ -6806,6 +6946,64 @@ impl Workspace {
                 });
             }
         }
+    }
+
+    /// Opens a read-only diff pane in the **current tab**, showing a single file's changes for a
+    /// commit (triggered by the Git Graph).
+    ///
+    /// Mirrors the behavior of "open file": it does not open a new tab. If the current tab already
+    /// has a commit diff pane, **its content is updated in place** and focused (clicking several
+    /// files in a row reuses the same pane, and since the pane is not destroyed the header/close
+    /// button persist); otherwise a new pane is split off to the left of the current pane group
+    /// and focused.
+    #[cfg(not(target_family = "wasm"))]
+    fn open_commit_file_diff(
+        &mut self,
+        repo_relative_path: String,
+        short_hash: String,
+        base_content: String,
+        hunks: Vec<crate::code_review::diff_state::DiffHunk>,
+        preview: crate::code::commit_diff_view::DiffPreview,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        // Reuse: update the existing commit diff pane's content in place and focus it.
+        if let Some((pane_id, view)) = self
+            .active_tab_pane_group()
+            .as_ref(ctx)
+            .first_commit_diff_pane(ctx)
+        {
+            view.update(ctx, |view, ctx| {
+                view.load(
+                    repo_relative_path,
+                    short_hash,
+                    base_content,
+                    hunks,
+                    preview,
+                    ctx,
+                );
+            });
+            self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
+                pane_group.focus_pane(pane_id, true, ctx);
+            });
+            return;
+        }
+
+        // First time: split off a new pane in the current tab and focus it.
+        let view = ctx.add_typed_action_view(move |ctx| {
+            crate::code::commit_diff_view::CommitDiffView::new(
+                repo_relative_path,
+                short_hash,
+                base_content,
+                hunks,
+                preview,
+                ctx,
+            )
+        });
+        let pane = CommitDiffPane::from_view(view, ctx);
+        // Open to the left so the terminal stays on the right edge of the tab.
+        self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
+            pane_group.add_pane_with_direction(Direction::Left, pane, true, ctx);
+        });
     }
 
     fn handle_right_panel_event(&mut self, event: RightPanelEvent, ctx: &mut ViewContext<Self>) {
@@ -8864,6 +9062,7 @@ impl Workspace {
         let panes_layout = PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
             is_focused: true,
             custom_vertical_tabs_title: None,
+            note: None,
             contents: LeafContents::Settings(SettingsPaneSnapshot::Local {
                 current_page: page.unwrap_or_default(),
                 search_query: search_query.map(|s| s.to_owned()),
@@ -10280,6 +10479,7 @@ impl Workspace {
                     && !self
                         .current_workspace_state
                         .is_any_tab_group_being_renamed()
+                    && !self.current_workspace_state.is_pane_note_dialog_open
                 {
                     self.focus_active_tab(ctx);
                 }
@@ -12824,6 +13024,7 @@ impl Workspace {
             PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
                 is_focused: true,
                 custom_vertical_tabs_title: None,
+                note: None,
                 contents: LeafContents::GetStarted,
             }))),
             Arc::new(HashMap::new()),
@@ -13297,6 +13498,7 @@ impl Workspace {
         let panes_layout = PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
             is_focused: true,
             custom_vertical_tabs_title: None,
+            note: None,
             contents: LeafContents::Notebook(NotebookPaneSnapshot::CloudNotebook {
                 notebook_id: Some(notebook_id),
                 settings: settings.clone(),
@@ -13314,6 +13516,7 @@ impl Workspace {
         let panes_layout = PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
             is_focused: true,
             custom_vertical_tabs_title: None,
+            note: None,
             contents: LeafContents::Workflow(WorkflowPaneSnapshot::CloudWorkflow {
                 workflow_id: Some(workflow_id),
                 settings: settings.clone(),
@@ -13331,6 +13534,7 @@ impl Workspace {
         let panes_layout = PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
             is_focused: true,
             custom_vertical_tabs_title: None,
+            note: None,
             contents: LeafContents::Notebook(NotebookPaneSnapshot::LocalFileNotebook {
                 path: file_path,
             }),
@@ -18823,6 +19027,8 @@ impl Workspace {
                 .is_rewind_confirmation_dialog_open
             {
                 ctx.focus(&self.rewind_confirmation_dialog);
+            } else if self.current_workspace_state.is_pane_note_dialog_open {
+                ctx.focus(&self.pane_note_dialog);
             } else if self.current_workspace_state.is_native_quit_modal_open {
                 ctx.focus(&self.native_modal);
             } else {
@@ -20866,6 +21072,9 @@ impl Workspace {
                         ToolPanelView::GlobalSearch { .. } => "Global search",
                         ToolPanelView::WarpDrive => "Warp Drive",
                         ToolPanelView::ConversationListView => "Agent conversations",
+                        ToolPanelView::GitGraph => "Git Graph",
+                        ToolPanelView::Worktrees => "Worktrees",
+                        ToolPanelView::Notes => "Notes",
                     }
                 } else {
                     "Tools panel"
@@ -20920,6 +21129,9 @@ impl Workspace {
                 ToolPanelView::GlobalSearch { .. } => "Global search",
                 ToolPanelView::WarpDrive => "Warp Drive",
                 ToolPanelView::ConversationListView => "Agent conversations",
+                ToolPanelView::GitGraph => "Git Graph",
+                ToolPanelView::Worktrees => "Worktrees",
+                ToolPanelView::Notes => "Notes",
             }
         } else {
             "Tools panel"
@@ -21624,10 +21836,11 @@ impl Workspace {
             .notifications()
             .filtered_count(NotificationFilter::Unread);
         let mailbox_element = if unread_count > 0 {
+            // Red, so an agent that finished or needs you while you were away stands out.
             let indicator = Container::new(
                 ConstrainedBox::new(
                     Rect::new()
-                        .with_background(appearance.theme().accent())
+                        .with_background(appearance.theme().ui_error_color())
                         .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
                         .finish(),
                 )
@@ -23457,6 +23670,33 @@ impl Workspace {
             context.set.insert(flags::BLOCK_DIVIDERS_CONTEXT_FLAG);
         }
 
+        if *CodeSettings::as_ref(app).colored_file_icons.value() {
+            context.set.insert(flags::COLORED_FILE_ICONS_CONTEXT_FLAG);
+        }
+
+        let git_settings = crate::settings::GitSettings::as_ref(app);
+        if *git_settings.show_git_graph.value() {
+            context.set.insert(flags::SHOW_GIT_GRAPH_CONTEXT_FLAG);
+        }
+        if *git_settings.show_worktrees.value() {
+            context.set.insert(flags::SHOW_WORKTREES_CONTEXT_FLAG);
+        }
+        if *git_settings.show_git_graph_stashes.value() {
+            context.set.insert(flags::GIT_GRAPH_STASHES_CONTEXT_FLAG);
+        }
+        if *git_settings.git_graph_gravatar.value() {
+            context.set.insert(flags::GIT_GRAPH_GRAVATAR_CONTEXT_FLAG);
+        }
+        if *TabSettings::as_ref(app).vertical_tabs_show_notes.value() {
+            context.set.insert(flags::VERTICAL_TABS_NOTES_CONTEXT_FLAG);
+        }
+
+        if *block_list_settings.alternate_block_backgrounds.value() {
+            context
+                .set
+                .insert(flags::ALTERNATE_BLOCK_BACKGROUNDS_CONTEXT_FLAG);
+        }
+
         if *safe_mode_settings.safe_mode_enabled.value() {
             context.set.insert(flags::SAFE_MODE_FLAG);
         }
@@ -24095,6 +24335,18 @@ impl Workspace {
         }
     }
 
+    /// The left panel view handle. Exposed for integration tests.
+    #[cfg(feature = "integration_tests")]
+    pub(crate) fn left_panel_view(&self) -> ViewHandle<LeftPanelView> {
+        self.left_panel_view.clone()
+    }
+
+    /// Opens the Git Graph in the left panel. Exposed for integration tests.
+    #[cfg(feature = "integration_tests")]
+    pub(crate) fn open_git_graph_panel(&mut self, ctx: &mut ViewContext<Self>) {
+        self.open_left_panel_view(&LeftPanelAction::GitGraph, ctx);
+    }
+
     fn toggle_left_panel_view(
         &mut self,
         action: &LeftPanelAction,
@@ -24134,6 +24386,26 @@ impl Workspace {
         if *WarpDriveSettings::as_ref(ctx).enable_warp_drive {
             views.push(ToolPanelView::WarpDrive);
         }
+        if cfg!(feature = "local_fs")
+            && FeatureFlag::GitGraph.is_enabled()
+            && *GitSettings::as_ref(ctx).show_git_graph.value()
+        {
+            views.push(ToolPanelView::GitGraph);
+        }
+        if cfg!(feature = "local_fs")
+            && FeatureFlag::GitGraph.is_enabled()
+            && *GitSettings::as_ref(ctx).show_worktrees.value()
+        {
+            views.push(ToolPanelView::Worktrees);
+        }
+        if cfg!(feature = "local_fs") && *CodeSettings::as_ref(ctx).show_notes.value() {
+            views.push(ToolPanelView::Notes);
+        }
+        left_panel::sort_by_saved_order(
+            &mut views,
+            |view| view.stable_id(),
+            &CodeSettings::as_ref(ctx).tools_panel_order,
+        );
         views
     }
 
@@ -24244,6 +24516,8 @@ impl TypedActionView for Workspace {
             ResetTabName(index) => self.clear_tab_name(*index, ctx),
             RenamePane(locator) => self.rename_pane(*locator, ctx),
             ResetPaneName(locator) => self.clear_pane_name(*locator, ctx),
+            EditPaneNote(locator) => self.open_pane_note_dialog(*locator, ctx),
+            RemovePaneNote(locator) => self.set_pane_note(*locator, String::new(), ctx),
             RenameActiveTab => {
                 // In Panes view the tab in a group has no visible top-level name (only pane
                 // rows are shown). Do not allow a tab rename.
@@ -25228,6 +25502,13 @@ impl TypedActionView for Workspace {
                 );
                 ctx.notify();
             }
+            ToggleVerticalTabsShowNotes => {
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let new_value = !*settings.vertical_tabs_show_notes.value();
+                    let _ = settings.vertical_tabs_show_notes.set_value(new_value, ctx);
+                });
+                ctx.notify();
+            }
             ToggleVerticalTabsShowDetailsOnHover => {
                 let new_value = TabSettings::handle(ctx).update(ctx, |settings, ctx| {
                     let new_value = !*settings.vertical_tabs_show_details_on_hover.value();
@@ -25606,6 +25887,9 @@ impl TypedActionView for Workspace {
             }
             CopySharedSessionLinkFromTab { tab_index } => {
                 self.copy_shared_session_link_from_tab(*tab_index, ctx)
+            }
+            OpenTabCwdInExternalEditor { tab_index } => {
+                self.open_tab_cwd_in_external_editor(*tab_index, ctx)
             }
             OpenSharedSessionQrCode { session_id } => {
                 use terminal::shared_session::manager::Manager;
@@ -26878,8 +27162,14 @@ impl View for Workspace {
         if *CodeSettings::as_ref(app).show_global_search {
             context.set.insert(flags::SHOW_GLOBAL_SEARCH);
         }
+        if *CodeSettings::as_ref(app).show_notes {
+            context.set.insert(flags::SHOW_NOTES);
+        }
         if *CodeSettings::as_ref(app).show_hidden_files {
             context.set.insert(flags::SHOW_HIDDEN_FILES);
+        }
+        if *CodeSettings::as_ref(app).rainbow_indent {
+            context.set.insert(flags::RAINBOW_INDENT_CONTEXT_FLAG);
         }
 
         if self.team_uid(app).is_some() {
@@ -27950,6 +28240,18 @@ impl View for Workspace {
         {
             stack.add_positioned_overlay_child(
                 ChildView::new(&self.rewind_confirmation_dialog).finish(),
+                OffsetPositioning::offset_from_parent(
+                    Vector2F::zero(),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::Center,
+                    ChildAnchor::Center,
+                ),
+            );
+        }
+
+        if self.current_workspace_state.is_pane_note_dialog_open {
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.pane_note_dialog).finish(),
                 OffsetPositioning::offset_from_parent(
                     Vector2F::zero(),
                     ParentOffsetBounds::WindowByPosition,

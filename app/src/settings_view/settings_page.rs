@@ -38,6 +38,7 @@ use super::code_editor_review_page::EditorAndCodeReviewPageView;
 use super::code_indexing_page::CodeIndexingPageView;
 use super::environments_page::EnvironmentsPageView;
 use super::features_page::FeaturesPageView;
+use super::git_page::GitSettingsPageView;
 use super::keybindings::KeybindingsView;
 use super::knowledge_page::KnowledgePageView;
 use super::main_page::MainSettingsPageView;
@@ -116,6 +117,7 @@ pub enum SettingsPageViewHandle {
     About(ViewHandle<AboutPageView>),
     CodeIndexing(ViewHandle<CodeIndexingPageView>),
     EditorAndCodeReview(ViewHandle<EditorAndCodeReviewPageView>),
+    Git(ViewHandle<GitSettingsPageView>),
     Teams(ViewHandle<TeamsPageView>),
     WarpCloudAgentAPIKeys(ViewHandle<super::platform_page::PlatformPageView>),
     Privacy(ViewHandle<PrivacyPageView>),
@@ -144,6 +146,7 @@ impl SettingsPageViewHandle {
             About(view_handle) => ChildView::new(view_handle).finish(),
             CodeIndexing(view_handle) => ChildView::new(view_handle).finish(),
             EditorAndCodeReview(view_handle) => ChildView::new(view_handle).finish(),
+            Git(view_handle) => ChildView::new(view_handle).finish(),
             Teams(view_handle) => ChildView::new(view_handle).finish(),
             WarpCloudAgentAPIKeys(view_handle) => ChildView::new(view_handle).finish(),
             Privacy(view_handle) => ChildView::new(view_handle).finish(),

@@ -24,9 +24,17 @@ pub async fn run_git_command_with_env(
         "[GIT OPERATION] git.rs run_git_command git {}",
         args.join(" ")
     );
-    let mut git_args = vec!["-c", "diff.autoRefreshIndex=false"];
+    // Fork addition: `core.quotePath=false` emits raw UTF-8 paths instead of git's
+    // octal-escaped quoted form; `GIT_TERMINAL_PROMPT=0` makes headless commands
+    // fail fast instead of hanging on an invisible credential prompt.
+    let mut git_args = vec![
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "-c",
+        "core.quotePath=false",
+    ];
     git_args.extend_from_slice(args);
-    let mut env = vec![("GIT_OPTIONAL_LOCKS", "0")];
+    let mut env = vec![("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0")];
     if let Some(path_env) = path_env {
         env.push(("PATH", path_env));
     }

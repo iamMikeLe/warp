@@ -899,6 +899,17 @@ pub enum FeatureFlag {
     /// connect a Grok subscription instead of pasting an API key.
     SuperGrok,
 
+    /// Gates availability of the read-only Git Graph (commit DAG) tab per channel.
+    /// Within channels where it is enabled, the user setting `GitSettings.show_git_graph`
+    /// controls whether the panel is actually shown.
+    GitGraph,
+
+    /// Gates the write operations (right-click context-menu actions: checkout,
+    /// branch/tag create/delete, merge, rebase, reset, cherry-pick, revert,
+    /// push/pull, archive, …) layered on top of the read-only [`GitGraph`] panel.
+    /// Kept separate so the read-only base can ship independently of the
+    /// mutating layer.
+    GitGraphWrite,
     /// Gates connecting a ChatGPT subscription via Sign in with ChatGPT.
     /// Account linking is server-side (iss+client_id+sub), not local tokens.
     ChatGPTSubscription,
@@ -936,6 +947,12 @@ pub enum FeatureFlag {
     /// collapsible tree with typed colors and per-row Copy JSON, instead of
     /// a flat pretty-printed blob.
     McpJsonTreeView,
+
+    /// Gates the "Open with <Editor>" item in the session tab right-click menu
+    /// and the file-tree directory header right-click menu. The label is
+    /// derived from the user's `code.editor.open_file_editor` setting. See
+    /// `specs/gh-8226-open-with-editor/PRODUCT.md`.
+    OpenDirectoryInExternalEditor,
 
     /// Renders supported solid box-drawing characters (`U+2500..=U+257F`)
     /// procedurally as cell-filling rectangles instead of from the font,
@@ -1076,6 +1093,8 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
     #[cfg(not(windows))]
     FeatureFlag::SshRemoteServer,
     FeatureFlag::RemoteCodebaseIndexing,
+    FeatureFlag::GitGraph,
+    FeatureFlag::GitGraphWrite,
     FeatureFlag::GPTConfigurableContextWindow,
     FeatureFlag::WarpControlCli,
     FeatureFlag::TerminalLifecycleRecovery,
@@ -1205,6 +1224,9 @@ impl FeatureFlag {
             ),
             GitOperationsInCodeReview => Some(
                 "Enables commit, push, and create-PR actions directly from the code review panel.",
+            ),
+            GitGraphWrite => Some(
+                "Enables write operations (checkout, branch/tag management, merge, rebase, reset, cherry-pick, revert, push/pull, archive) from the Git Graph right-click menus.",
             ),
             _ => None,
         }
