@@ -5825,3 +5825,155 @@ fn test_tab_group_rename_blur_does_not_commit_unfinished_name() {
         });
     });
 }
+
+/// Issue #6: files opened from the Project Explorer go into one editor pane's tab strip instead
+/// of each splitting off a new pane.
+#[cfg(feature = "local_fs")]
+#[test]
+fn test_files_open_as_tabs_in_one_editor_pane() {
+    App::test((), |mut app| async move {
+        let _flag = FeatureFlag::TabbedEditorView.override_enabled(true);
+        initialize_app(&mut app);
+        app.add_singleton_model(|_| CodeManager::default());
+        app.add_singleton_model(|_| crate::terminal::local_shell::LocalShellState::NotLoaded);
+        app.add_singleton_model(crate::code::global_buffer_model::GlobalBufferModel::new);
+        let workspace = mock_workspace(&mut app);
+        let temp_dir = TempDir::new().expect("failed to create temp dir");
+        let files = ["a.rs", "b.rs", "README.md", "NOTES.md"].map(|name| {
+            let path = temp_dir.path().join(name);
+            std::fs::write(&path, "# x\n").expect("failed to write file");
+            path
+        });
+        let open = |app: &mut App, path: &std::path::PathBuf, target: FileTarget| {
+            workspace.update(app, |workspace, ctx| {
+                workspace.open_file_with_target(
+                    path.clone(),
+                    target,
+                    None,
+                    CodeSource::FileTree {
+                        location: crate::code::buffer_location::LocalOrRemotePath::Local(
+                            path.clone(),
+                        ),
+                    },
+                    ctx,
+                );
+            });
+        };
+        let panes = |app: &App| {
+            workspace.read(app, |workspace, ctx| {
+                workspace
+                    .active_tab_pane_group()
+                    .as_ref(ctx)
+                    .visible_pane_count()
+            })
+        };
+        let before = panes(&app);
+
+        open(
+            &mut app,
+            &files[0],
+            FileTarget::CodeEditor(EditorLayout::SplitPane),
+        );
+        assert_eq!(
+            panes(&app),
+            before + 1,
+            "the first file adds one editor pane"
+        );
+        open(
+            &mut app,
+            &files[1],
+            FileTarget::CodeEditor(EditorLayout::SplitPane),
+        );
+        assert_eq!(panes(&app), before + 1, "a second code file opens as a tab");
+        open(
+            &mut app,
+            &files[2],
+            FileTarget::MarkdownViewer(EditorLayout::SplitPane),
+        );
+        open(
+            &mut app,
+            &files[3],
+            FileTarget::MarkdownViewer(EditorLayout::SplitPane),
+        );
+        assert_eq!(
+            panes(&app),
+            before + 1,
+            "later files open as tabs, not panes"
+        );
+    });
+}
+
+/// Switching a Markdown tab to Rendered in an editor pane that holds other files keeps those
+/// files: only the Markdown tab leaves, and its rendered view opens beside the editor.
+#[cfg(feature = "local_fs")]
+#[test]
+fn test_rendering_markdown_tab_keeps_other_editor_tabs() {
+    use crate::code::view::CodeViewAction;
+
+    App::test((), |mut app| async move {
+        let _flag = FeatureFlag::TabbedEditorView.override_enabled(true);
+        initialize_app(&mut app);
+        app.add_singleton_model(|_| CodeManager::default());
+        app.add_singleton_model(|_| crate::terminal::local_shell::LocalShellState::NotLoaded);
+        app.add_singleton_model(crate::code::global_buffer_model::GlobalBufferModel::new);
+        let workspace = mock_workspace(&mut app);
+        let temp_dir = TempDir::new().expect("failed to create temp dir");
+        let code_path = temp_dir.path().join("main.rs");
+        let markdown_path = temp_dir.path().join("README.md");
+        std::fs::write(&code_path, "fn main() {}\n").expect("failed to write file");
+        std::fs::write(&markdown_path, "# Title\n").expect("failed to write file");
+        let before = workspace.read(&app, |workspace, ctx| {
+            workspace
+                .active_tab_pane_group()
+                .as_ref(ctx)
+                .visible_pane_count()
+        });
+
+        workspace.update(&mut app, |workspace, ctx| {
+            for (path, target) in [
+                (&code_path, FileTarget::CodeEditor(EditorLayout::SplitPane)),
+                (
+                    &markdown_path,
+                    FileTarget::MarkdownViewer(EditorLayout::SplitPane),
+                ),
+            ] {
+                workspace.open_file_with_target(
+                    path.clone(),
+                    target,
+                    None,
+                    CodeSource::FileTree {
+                        location: crate::code::buffer_location::LocalOrRemotePath::Local(
+                            path.clone(),
+                        ),
+                    },
+                    ctx,
+                );
+            }
+        });
+        let code_view = workspace.read(&app, |workspace, ctx| {
+            let pane_group = workspace.active_tab_pane_group().as_ref(ctx);
+            let code_views = pane_group.code_panes(ctx).collect_vec();
+            assert_eq!(code_views.len(), 1);
+            code_views[0].1.clone()
+        });
+        code_view.read(&app, |view, _| assert_eq!(view.tab_count(), 2));
+
+        code_view.update(&mut app, |view, ctx| {
+            view.handle_action(&CodeViewAction::RenderMarkdown, ctx);
+        });
+
+        code_view.read(&app, |view, _| {
+            assert_eq!(view.tab_count(), 1, "main.rs stays")
+        });
+        workspace.read(&app, |workspace, ctx| {
+            let pane_group = workspace.active_tab_pane_group().as_ref(ctx);
+            assert_eq!(
+                pane_group.code_panes(ctx).count(),
+                1,
+                "the editor pane is kept"
+            );
+            assert_eq!(pane_group.file_notebook_panes(ctx).count(), 1);
+            assert_eq!(pane_group.visible_pane_count(), before + 2);
+        });
+    });
+}

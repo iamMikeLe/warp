@@ -988,6 +988,13 @@ impl CodeView {
         });
     }
 
+    /// The index of the tab showing `location`, if one does.
+    pub fn tab_index_for_location(&self, location: &LocalOrRemotePath) -> Option<usize> {
+        self.tab_group
+            .iter()
+            .position(|tab| tab.location.as_ref() == Some(location))
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tab_group.len()
     }
