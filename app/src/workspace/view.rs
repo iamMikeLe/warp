@@ -53,6 +53,7 @@ use anyhow::Context as _;
 #[cfg(target_os = "macos")]
 use anyhow::Result;
 use autoupdate::AutoupdateStage;
+use chrono::Utc;
 #[cfg(target_os = "macos")]
 use command::blocking::Command;
 use futures::Future;
@@ -215,6 +216,10 @@ use crate::ai::blocklist::suggested_rule_modal::{
 use crate::ai::blocklist::{
     BlocklistAIHistoryEvent, FORK_PREFIX, PendingAttachment, PendingQueryState, QueuedQueryOrigin,
     SerializedBlockListItem, SlashCommandRequest,
+};
+use crate::ai::claude_usage::{
+    CLAUDE_USAGE_CRITICAL_PERCENT, CLAUDE_USAGE_WARNING_PERCENT, ClaudeUsage, ClaudeUsageModel,
+    claude_usage_label, claude_usage_tooltip,
 };
 use crate::ai::cloud_agent_settings::{AuthSecretPreference, CloudAgentSettings};
 #[cfg(target_family = "wasm")]
@@ -3071,6 +3076,10 @@ impl Workspace {
             ctx.notify();
         });
 
+        ctx.observe(&ClaudeUsageModel::handle(ctx), |_, _, ctx| {
+            ctx.notify();
+        });
+
         let changelog_model = ChangelogModel::handle(ctx);
         ctx.subscribe_to_model(&changelog_model, |me, _, event, ctx| {
             me.handle_changelog_event(event, ctx);
@@ -3988,7 +3997,8 @@ impl Workspace {
                 }
                 ctx.notify();
             }
-            TabSettingsChangedEvent::ShowCodeReviewDiffStats { .. } => {
+            TabSettingsChangedEvent::ShowCodeReviewDiffStats { .. }
+            | TabSettingsChangedEvent::ShowClaudeUsage { .. } => {
                 ctx.notify();
             }
             TabSettingsChangedEvent::DirectoryTabColors { .. } => {
@@ -6575,6 +6585,93 @@ impl Workspace {
 
         Some(
             Container::new(SavePosition::new(pill, TEAM_SWITCHER_PILL_POSITION_ID).finish())
+                .with_margin_left(TAB_BAR_PADDING_LEFT)
+                .finish(),
+        )
+    }
+
+    fn render_claude_usage_pill(
+        &self,
+        appearance: &Appearance,
+        ctx: &AppContext,
+    ) -> Option<Box<dyn Element>> {
+        if !*TabSettings::as_ref(ctx).show_claude_usage.value() {
+            return None;
+        }
+        let model = ClaudeUsageModel::as_ref(ctx);
+        if !model.should_show() {
+            return None;
+        }
+
+        let theme = appearance.theme();
+        let usage = model.usage();
+        let label = claude_usage_label(usage, model.is_refreshing());
+        let highest_percent = usage.map_or(0., ClaudeUsage::highest_percent_used);
+        let text_color: ColorU = if highest_percent >= CLAUDE_USAGE_CRITICAL_PERCENT {
+            theme.ansi_fg_red()
+        } else if highest_percent >= CLAUDE_USAGE_WARNING_PERCENT {
+            theme.ansi_fg_yellow()
+        } else {
+            theme.foreground().into()
+        };
+        let tooltip_body = claude_usage_tooltip(
+            usage,
+            model.last_error(),
+            model.last_updated(),
+            model.is_refreshing(),
+            Utc::now(),
+        );
+        let pill_bg_normal = internal_colors::fg_overlay_1(theme);
+        let pill_bg_hover = internal_colors::fg_overlay_2(theme);
+        let ui_builder = appearance.ui_builder().clone();
+
+        let pill = Hoverable::new(self.mouse_states.claude_usage_pill.clone(), move |state| {
+            let text = Text::new_inline(
+                label.clone(),
+                appearance.ui_font_family(),
+                appearance.ui_font_size(),
+            )
+            .with_color(text_color)
+            .finish();
+            let container = Container::new(text)
+                .with_background(if state.is_hovered() {
+                    pill_bg_hover
+                } else {
+                    pill_bg_normal
+                })
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+                .with_padding_left(8.)
+                .with_padding_right(8.)
+                .with_padding_top(4.)
+                .with_padding_bottom(4.)
+                .finish();
+            if !state.is_hovered() {
+                return container;
+            }
+            let mut stack = Stack::new();
+            stack.add_child(container);
+            stack.add_positioned_overlay_child(
+                ui_builder
+                    .tool_tip_with_sublabel("Claude usage".to_string(), tooltip_body.clone())
+                    .build()
+                    .finish(),
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 8.),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::BottomRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+            stack.finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(WorkspaceAction::RefreshClaudeUsage);
+        })
+        .finish();
+
+        Some(
+            Container::new(pill)
                 .with_margin_left(TAB_BAR_PADDING_LEFT)
                 .finish(),
         )
@@ -21931,6 +22028,10 @@ impl Workspace {
             );
         }
 
+        if let Some(pill) = self.render_claude_usage_pill(appearance, ctx) {
+            target.add_child(pill);
+        }
+
         if let Some(pill) = self.render_team_switcher_pill(appearance, ctx) {
             target.add_child(pill);
         }
@@ -23784,6 +23885,9 @@ impl Workspace {
         }
         if *tab_settings.show_code_review_button.value() {
             context.set.insert(flags::SHOW_CODE_REVIEW_BUTTON_FLAG);
+        }
+        if *tab_settings.show_claude_usage.value() {
+            context.set.insert(flags::SHOW_CLAUDE_USAGE_FLAG);
         }
         if *tab_settings.show_code_review_diff_stats.value() {
             context.set.insert(flags::SHOW_CODE_REVIEW_DIFF_STATS_FLAG);
@@ -27027,6 +27131,9 @@ impl TypedActionView for Workspace {
             }
             ShowTeamSwitcherMenu => {
                 self.show_team_switcher_dropdown(ctx);
+            }
+            RefreshClaudeUsage => {
+                ClaudeUsageModel::handle(ctx).update(ctx, |model, ctx| model.refresh(ctx));
             }
         };
         if action.should_save_app_state_on_action() {

@@ -477,6 +477,16 @@ define_settings_group!(TabSettings, settings: [
         toml_path: "code.editor.show_code_review_button",
         description: "Whether to show the code review button on tabs.",
     },
+    show_claude_usage: ShowClaudeUsage {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "appearance.tabs.show_claude_usage",
+        description: "Whether to show Claude subscription usage (session and weekly limits) in the tab bar when Claude Code is signed in.",
+    },
     show_code_review_diff_stats: ShowCodeReviewDiffStats {
         type: bool,
         default: true,
