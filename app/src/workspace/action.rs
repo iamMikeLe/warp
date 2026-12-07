@@ -895,6 +895,7 @@ pub enum WorkspaceAction {
     BrowseTeams,
     /// Shows (toggles) the team-switcher dropdown menu in the title bar.
     ShowTeamSwitcherMenu,
+    RefreshClaudeUsage,
 }
 
 impl From<&WorkspaceAction> for LoginGatedFeature {
@@ -1228,7 +1229,8 @@ impl WorkspaceAction {
             | OpenNetworkLogPane
             | OpenNewWindowForTeam { .. }
             | BrowseTeams
-            | ShowTeamSwitcherMenu => false,
+            | ShowTeamSwitcherMenu
+            | RefreshClaudeUsage => false,
             #[cfg(debug_assertions)]
             ShowHoaOnboardingFlow => false,
             #[cfg(target_family = "wasm")]

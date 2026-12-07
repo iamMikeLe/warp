@@ -94,9 +94,10 @@ use crate::workspace::WorkspaceAction;
 use crate::workspace::header_toolbar_editor::HeaderToolbarInlineEditor;
 use crate::workspace::tab_settings::{
     DirectoryTabColor, HideTitleBarSearchBarInVerticalTabs, PreserveActiveTabColor,
-    ShowIndicatorsButton, ShowVerticalTabPanelInRestoredWindows, TabCloseButtonPosition,
-    TabSettings, TabSettingsChangedEvent, UseLatestUserPromptAsConversationTitleInTabNames,
-    UseVerticalTabs, WorkspaceDecorationVisibility, canonical_directory_key,
+    ShowClaudeUsage, ShowIndicatorsButton, ShowVerticalTabPanelInRestoredWindows,
+    TabCloseButtonPosition, TabSettings, TabSettingsChangedEvent,
+    UseLatestUserPromptAsConversationTitleInTabNames, UseVerticalTabs,
+    WorkspaceDecorationVisibility, canonical_directory_key,
 };
 use crate::{send_telemetry_from_ctx, themes};
 
@@ -350,6 +351,15 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         ),
     );
 
+    toggle_binding_pairs.push(ToggleSettingActionPair::new(
+        "Claude usage in tab bar",
+        builder(SettingsAction::AppearancePageToggle(
+            AppearancePageAction::ToggleShowClaudeUsage,
+        )),
+        context,
+        flags::SHOW_CLAUDE_USAGE_FLAG,
+    ));
+
     toggle_binding_pairs.push(
         ToggleSettingActionPair::new(
             "focus follows mouse",
@@ -534,6 +544,7 @@ pub enum AppearancePageAction {
     ToggleMatchAIToTerminalFontFamily,
     ToggleTabIndicators,
     ToggleShowCodeReviewButton,
+    ToggleShowClaudeUsage,
     TogglePreserveActiveTabColor,
     ToggleVerticalTabs,
     ToggleShowVerticalTabPanelInRestoredWindows,
@@ -760,6 +771,11 @@ impl TypedActionView for AppearanceSettingsPageView {
             }
             ToggleTabIndicators => self.toggle_tab_indicators(ctx),
             ToggleShowCodeReviewButton => self.toggle_show_code_review_button(ctx),
+            ToggleShowClaudeUsage => {
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.show_claude_usage.toggle_and_save_value(ctx));
+                });
+            }
             TogglePreserveActiveTabColor => self.toggle_preserve_active_tab_color(ctx),
             ToggleVerticalTabs => self.toggle_vertical_tabs(ctx),
             ToggleShowVerticalTabPanelInRestoredWindows => {
@@ -1594,6 +1610,7 @@ impl AppearanceSettingsPageView {
             tab_settings_widgets.push(Box::new(TabCloseButtonPositionWidget::default()));
         }
         tab_settings_widgets.push(Box::new(PreserveActiveTabColorWidget::default()));
+        tab_settings_widgets.push(Box::new(ClaudeUsageWidget::default()));
 
         if FeatureFlag::VerticalTabs.is_enabled() {
             tab_settings_widgets.push(Box::new(VerticalTabsWidget::default()));
@@ -4901,6 +4918,53 @@ impl SettingsWidget for TabIndicatorWidget {
                 })
                 .finish(),
             None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct ClaudeUsageWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for ClaudeUsageWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "claude usage limit session weekly subscription"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<AppearancePageAction>(
+            "Show Claude usage in the tab bar".into(),
+            None,
+            LocalOnlyIconState::for_setting(
+                ShowClaudeUsage::storage_key(),
+                ShowClaudeUsage::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*TabSettings::as_ref(app).show_claude_usage)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(AppearancePageAction::ToggleShowClaudeUsage);
+                })
+                .finish(),
+            Some(
+                "Session (5-hour) and weekly limits of the Claude subscription Claude Code is \
+                 signed in with."
+                    .into(),
+            ),
         )
     }
 }

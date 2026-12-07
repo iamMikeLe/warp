@@ -150,6 +150,7 @@ use ai::agent_management::AgentNotificationsModel;
 use ai::ambient_agents::scheduled::ScheduledAgentManager;
 use ai::blocklist::{BlocklistAIHistoryModel, BlocklistAIPermissions};
 use ai::chatgpt_subscription::ChatGPTSubscriptionModel;
+use ai::claude_usage::ClaudeUsageModel;
 use ai::execution_profiles::editor::ExecutionProfileEditorManager;
 use ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use ai::metadata_project_rules::read_project_rule_contents;
@@ -1873,6 +1874,7 @@ pub(crate) fn initialize_app(
         });
     }
 
+    ctx.add_singleton_model(ClaudeUsageModel::new);
     ctx.add_singleton_model(AntivirusInfo::new);
 
     cfg_if::cfg_if! {
