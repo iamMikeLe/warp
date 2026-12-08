@@ -69,6 +69,21 @@ fn treats_missing_or_unparseable_credentials_as_signed_out() {
 }
 
 #[test]
+fn skips_credentials_without_an_account_sign_in() {
+    let credentials = first_signed_in([
+        r#"{"mcpOAuth": {}}"#.to_string(),
+        r#"{"claudeAiOauth": {"accessToken": "token"}, "mcpOAuth": {}}"#.to_string(),
+    ])
+    .unwrap();
+    assert_eq!(credentials.access_token, "token");
+
+    assert!(matches!(
+        first_signed_in([r#"{"mcpOAuth": {}}"#.to_string()]),
+        Err(ClaudeUsageError::NotSignedIn)
+    ));
+}
+
+#[test]
 fn expired_token_is_rejected() {
     let credentials = |expires_at| OAuthCredentials {
         access_token: "token".to_string(),

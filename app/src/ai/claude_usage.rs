@@ -194,47 +194,76 @@ fn parse_usage(json: &str) -> Result<ClaudeUsage, ClaudeUsageError> {
         .map_err(|e| ClaudeUsageError::Request(format!("unexpected usage response: {e}")))
 }
 
+/// Returns the first candidate that holds a Claude account sign-in.
+#[cfg(not(target_family = "wasm"))]
+fn first_signed_in(
+    candidates: impl IntoIterator<Item = String>,
+) -> Result<OAuthCredentials, ClaudeUsageError> {
+    candidates
+        .into_iter()
+        .find_map(|json| parse_credentials(&json).ok())
+        .ok_or(ClaudeUsageError::NotSignedIn)
+}
+
+/// Reads one generic password from the login Keychain, optionally for a specific account.
+#[cfg(all(not(target_family = "wasm"), target_os = "macos"))]
+async fn read_keychain_item(service: &str, account: Option<&str>) -> Option<String> {
+    use command::Stdio;
+    use command::r#async::Command;
+
+    let mut args = vec!["find-generic-password", "-s", service, "-w"];
+    if let Some(account) = account {
+        args.extend(["-a", account]);
+    }
+    // Going through `security` (which Claude Code itself uses to store the item) avoids a
+    // Keychain access prompt for Warp.
+    let output = Command::new("/usr/bin/security")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
 /// Reads Claude Code's stored sign-in: the login Keychain on macOS, a JSON file elsewhere.
 #[cfg(not(target_family = "wasm"))]
-async fn read_credentials_json() -> Result<String, ClaudeUsageError> {
-    if cfg!(target_os = "macos") {
-        use command::Stdio;
-        use command::r#async::Command;
-
-        // Going through `security` (which Claude Code itself uses to store the item) avoids a
-        // Keychain access prompt for Warp.
-        let output = Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-s",
-                "Claude Code-credentials",
-                "-w",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|e| ClaudeUsageError::Request(format!("failed to run security: {e}")))?;
-        if !output.status.success() {
-            return Err(ClaudeUsageError::NotSignedIn);
+async fn read_credentials() -> Result<OAuthCredentials, ClaudeUsageError> {
+    #[cfg(target_os = "macos")]
+    {
+        const SERVICE: &str = "Claude Code-credentials";
+        // Claude Code stores the sign-in under the macOS user's account name. Older versions left
+        // items under other accounts (such as one holding only MCP sign-ins), and a lookup without
+        // an account returns whichever matching item the Keychain finds first.
+        let mut candidates = Vec::new();
+        if let Ok(user) = std::env::var("USER") {
+            candidates.extend(read_keychain_item(SERVICE, Some(&user)).await);
         }
-        String::from_utf8(output.stdout).map_err(|_| ClaudeUsageError::NotSignedIn)
-    } else {
+        candidates.extend(read_keychain_item(SERVICE, None).await);
+        first_signed_in(candidates)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
         let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(std::path::PathBuf::from)
             .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
             .ok_or(ClaudeUsageError::NotSignedIn)?;
-        async_fs::read_to_string(config_dir.join(".credentials.json"))
+        let json = async_fs::read_to_string(config_dir.join(".credentials.json"))
             .await
-            .map_err(|_| ClaudeUsageError::NotSignedIn)
+            .map_err(|_| ClaudeUsageError::NotSignedIn)?;
+        first_signed_in([json])
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
 async fn fetch_usage() -> Result<ClaudeUsage, ClaudeUsageError> {
-    let credentials = parse_credentials(&read_credentials_json().await?)?;
+    let credentials = read_credentials().await?;
     let token = check_not_expired(credentials, Utc::now())?;
 
     let client = http_client::Client::new_external();
